@@ -78,6 +78,14 @@ AWS Load Balancer Controller takes the idle timeout from
 idle_timeout.timeout_seconds=600`, and GKE reads `timeoutSec` from a
 BackendConfig attached to the frontend Service.
 
+Request line length: the bundled frontend proxy accepts a request line up to
+16 KiB (`large_client_header_buffers 4 16k`), because a map whose layers read
+many columns puts them all in the vector tile URL's `cols=` parameter. A
+controller in front of it applies its own limit first. If maps style layers on
+many columns, allow a 16 KiB request line there too. ingress-nginx reads it
+from the controller ConfigMap key `large-client-header-buffers`, which defaults
+to `4 8k`, so set it to `4 16k`.
+
 ## Required values
 
 The backend refuses to boot without admin credentials, a JWT secret, and a
@@ -766,6 +774,45 @@ The restore loses every write made after that backup, including writes the previ
 release accepted during the rollout. Stop the api and worker first, so nothing new is
 written while you work, then record those changes before restoring and apply them
 again afterwards.
+
+Upgrading to 1.35.0: migration 0108 replaces the worker's job-fetch function in place.
+Its signature and result are unchanged, so pods still on 1.34.0 keep fetching jobs
+during the rollout. Finish upgrading every api and worker pod before you republish a
+raster through a publish manifest, version 1 or 2, or send a version 2 publish that
+names `groups`. An api still on 1.34.0 refuses a publish that names `groups`. A worker
+still on 1.34.0 leaves the raster job to fail and ignores `groups`: a new dataset
+publishes without being shared, and a replacement that drops a group (`groups: []`)
+still reaches the groups the dataset already has, so check the grants on any dataset
+republished during the rollout. Upgrade the Python SDK and CLI to 1.35 before you read
+the status of a version 2 job with them, because the 1.34 SDK raises on the new
+`manifest_groups_left_off` and `manifest_widening_kept` warnings. Unless storage is S3,
+uploads are staged on the staging volume, and a finished upload that nothing has
+imported yet now waits there 24 hours before the stale sweep cancels it, or
+`PENDING_JOB_TIMEOUT_SECONDS` plus an hour if that is longer, where it waited an hour.
+Size the volume for it. A pod still on 1.34.0 cancels such an upload after an hour, so
+finish the rollout before you upload a large version 2 batch. A dataset export's `where`
+filter now takes one condition in a stated filter language and answers 400 for anything
+else, with no deprecation window, so check saved export links and scripts first. A table
+registered on 1.35.0, or refreshed on it while its `geom_4326` column is missing, gets
+`geom_4326` as a stored generated column, unless the table already has a plain
+`geom_4326` or its `geom` is itself generated. 1.34.0 can't add features to such a table
+or change their geometry (attribute edits and deletes still work), so finish upgrading
+every pod before you register or refresh tables. A load from outside GeoLens that names
+`geom_4326` in a COPY fails on such a table, and `ogr2ogr -append` does that by default:
+leave the column out or set `PG_USE_COPY=NO`. The bundled frontend proxy now accepts a
+16 KiB request line, and an ingress in front of it needs the same if maps style layers
+on many columns (see the request line note beside the ingress values). There are no new
+settings and no chart value changes. Overlay authors: `EXTENSION_API_VERSION` is now 28.
+Once 0108 has run, a restarted pod on 1.34.0 refuses to start because the database is
+ahead of its migrations (pods already running keep serving), so roll back from the
+pre-upgrade backup. The restore loses every write made after that backup, including
+writes the previous release accepted during the rollout. Stop the api and worker first,
+so nothing new is written while you work, then record those changes before restoring and
+apply them again afterwards. A manifest raster republish replaces the raster and removes
+the old file once the new one serves, and the database backup holds no raster files. A
+restore after such a republish points the dataset at a file that is gone, so hold
+manifest raster republishes until you no longer need the rollback, or take the raster
+storage backup at the same point as the database backup and restore both together.
 
 ## Render locally
 

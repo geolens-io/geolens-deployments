@@ -720,11 +720,12 @@ list-skus --location westus3` showed it unrestricted just before (also seen on
 On 2026-11-28 in centralus, with the cache off, this recipe applied GeoLens
 1.30.0 (about 11 and a half minutes) and was then upgraded in place to 1.35.0
 on the same state (about 2 minutes). The baseline answered `/api/health` 200
-and passed `ingest-smoke.sh`. During the rollout 24 health checks, ten seconds
-apart, all answered 200, and a dataset request and an OGC items request every
-5 seconds (88 requests) all answered 200. An `ingest-smoke.sh` run started
-after the migrate job finished was in flight while the apps rolled and passed.
-Migrations 0103 to 0108 ran, as the migrate job's log showed. The baseline
+and passed `ingest-smoke.sh`. Over the four minutes from the start of the
+apply, 24 health checks, ten seconds apart, all answered 200, and a dataset
+request and an OGC items request every 5 seconds (88 requests) all answered
+200. An `ingest-smoke.sh` run started 95 seconds into the apply, after the
+migrate job had finished and as the apps moved to their new revisions, and
+passed. Migrations 0103 to 0108 ran, as the migrate job's log showed. The baseline
 vector and raster tile still served and a further smoke passed. On 1.35.0 a
 dataset export with one comparison in `where` answered 200 and one with a
 function call answered 400. The destroy completed in one run (24 resources,

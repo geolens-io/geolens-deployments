@@ -540,7 +540,7 @@ az postgres flexible-server restore --resource-group <name>-rg \
 
 The new server has a new name, and this module generates the DSN from its own
 server, so repointing the stack at a restored database is a manual step:
-follow section 3 of the GeoLens [RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.30.0/RUNBOOK.md)
+follow section 3 of the GeoLens [RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md)
 for the managed-PostgreSQL restore, and rehearse it before you rely on it.
 Blob Storage has no versioning or soft delete here; turn them on if you want
 them.
@@ -716,6 +716,24 @@ westus3 refused the `B_Standard_B1ms` Flexible Server with `SkuNotAvailable`
 about 5 minutes into the apply, although `az postgres flexible-server
 list-skus --location westus3` showed it unrestricted just before (also seen on
 2026-10-22). The run used westus.
+
+On 2026-11-28 in centralus, with the cache off, this recipe applied GeoLens
+1.30.0 (about 11 and a half minutes) and was then upgraded in place to 1.35.0
+on the same state (about 2 minutes). The baseline answered `/api/health` 200
+and passed `ingest-smoke.sh`. During the rollout 24 health checks, ten seconds
+apart, all answered 200, and a dataset request and an OGC items request every
+5 seconds (88 requests) all answered 200. An `ingest-smoke.sh` run started
+after the migrate job finished was in flight while the apps rolled and passed.
+Migrations 0103 to 0108 ran, as the migrate job's log showed. The baseline
+vector and raster tile still served and a further smoke passed. On 1.35.0 a
+dataset export with one comparison in `where` answered 200 and one with a
+function call answered 400. The destroy completed in one run (24 resources,
+about 24 minutes, most of it the Container Apps environment) instead of the
+four runs Teardown describes, and the sweep found nothing left.
+
+westus refused the `B_Standard_B1ms` Flexible Server with `SkuNotAvailable`
+twice earlier that day, although Azure listed it as available there. The run
+used centralus, which accepted it on the first try.
 
 Reusing a stack name right after destroying it hit intermittent ARM 404s on
 resources that existed (the virtual network, its subnets, the private DNS

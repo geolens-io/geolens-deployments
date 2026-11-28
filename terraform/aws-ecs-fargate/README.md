@@ -392,7 +392,7 @@ a failed run never reads as done; it uses `false` rather than `exit` so a
 pasted copy doesn't close your shell.
 
 That example is the lockout recovery from section 12 of the GeoLens
-[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.30.0/RUNBOOK.md). Its
+[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md). Its
 single-use link lands in the migrate log group, which keeps it for 14 days;
 the link expires 10 minutes after it is printed. For the section 11 key
 rotation, the command is
@@ -456,7 +456,7 @@ no longer makes them unreadable. Adding it to a running stack is safe: the app
 still falls back to the JWT-derived key for anything written before. Do not
 replace `random_bytes.secret_encryption_key` to rotate it; that strands what it
 encrypted. Follow section 11 of the GeoLens
-[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.30.0/RUNBOOK.md)
+[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md)
 instead, running its script as described in
 [Running one-off commands](#running-one-off-commands).
 
@@ -590,7 +590,7 @@ organization-specific stack:
 2. Restore a database recovery point to a new RDS endpoint and recover the
    corresponding S3 objects or versions. RDS recovery creates a new endpoint;
    keep the source stack available until verification is complete.
-3. Follow section 3 of the GeoLens [RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.30.0/RUNBOOK.md)
+3. Follow section 3 of the GeoLens [RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md)
    for managed PostgreSQL restore steps. Verify `/api/health`, sign-in,
    collection items and raster rendering, and record the recovery point,
    endpoint change, object versions and elapsed time.
@@ -782,3 +782,19 @@ the admin and 404 to an anonymous caller, and a plan afterwards proposed no
 changes. The stack was destroyed in one run (47 resources, 8 minutes 52
 seconds); a sweep 90 seconds later found nothing left but the app secret in
 its recovery window, which a force delete then removed.
+
+On 2026-11-28 in us-east-1, this recipe applied GeoLens 1.30.0 (11 minutes 50
+seconds) and was then upgraded in place to 1.35.0 on the same state. The
+baseline answered `/api/health` 200 and passed `ingest-smoke.sh`. The upgrade
+applied in 3 minutes 19 seconds, of which the migrate task took 1 minute 17
+seconds. During the rollout 51 health checks, ten seconds apart, all answered
+200, and a dataset request and an OGC items request every 5 seconds (196
+requests) all answered 200. An ingest started while the app service was still
+rolling ran on the 1.30.0 tasks against the migrated schema and passed.
+Migrations 0103 to 0108 ran, as the migrate task's CloudWatch log showed. The
+baseline vector and raster tile still served and a second `ingest-smoke.sh`
+passed. On 1.35.0 a dataset export with one comparison in `where` answered 200
+and one with a function call answered 400. A plan afterwards proposed no
+changes. The stack was destroyed in one run (47 resources); the sweep found
+nothing left but the app secret in its recovery window, which a force delete
+then removed.

@@ -128,14 +128,14 @@ cost-allocation tag, set S3, database, egress and AI limits for the
 organization, and configure AWS Budgets and provider-side alerts before
 accepting data.
 
-### Database identity limit as of release 1.30.0
+### Database identity limit
 
-GeoLens 1.30.0 supports its canonical runtime-role environment settings and
-requires migrations to run separately when that mode is enabled. The published
-API image does not include the repository-level `scripts/init-db.sh` or
-`scripts/lib/configure-runtime-db-role.sh` helper, and this Terraform recipe's
-one-shot task currently uses its own bootstrap SQL. It also supplies the RDS
-master DSN to both the migrate task and the API/worker. The role separation is
+GeoLens supports its canonical runtime-role environment settings and requires
+migrations to run separately when that mode is enabled. From 1.35.0 the
+`geolens-backup` image carries `init-db.sh` and the runtime-role reconciler, so
+a managed database can be bootstrapped from published images. This recipe does
+not run them: its one-shot task uses its own bootstrap SQL, and it supplies the
+RDS master DSN to both the migrate task and the API/worker. The role separation is
 therefore not wired or verified by this recipe. Keep the master credential in
 this organization's Secrets Manager entry and do not reuse the RDS instance
 for another organization. A follow-up must run the canonical helper inside a
@@ -551,9 +551,10 @@ Every shortcut is marked with a `# ponytail:` comment naming its ceiling.
   can pull images from ghcr.io, and their security group only accepts port 8080
   from the load balancer. A NAT gateway costs about $32 a month and buys you
   private task IPs.
-- The RDS master user is both the migration and application login. The current
-  1.30.0 image/recipe combination does not run the canonical managed-Postgres
-  role reconciler; keep each organization on its own RDS instance as described above.
+- The RDS master user is both the migration and application login. The recipe
+  does not run the managed-Postgres role reconciler that the `geolens-backup`
+  image carries from 1.35.0; keep each organization on its own RDS instance as
+  described above.
 - One task role is shared by every container, which lets titiler write to the
   bucket even though it only reads.
 - The database is single-AZ unless `db_high_availability` is set, and the cache
@@ -787,11 +788,14 @@ On 2026-11-28 in us-east-1, this recipe applied GeoLens 1.30.0 (11 minutes 50
 seconds) and was then upgraded in place to 1.35.0 on the same state. The
 baseline answered `/api/health` 200 and passed `ingest-smoke.sh`. The upgrade
 applied in 3 minutes 19 seconds, of which the migrate task took 1 minute 17
-seconds. During the rollout 51 health checks, ten seconds apart, all answered
-200, and a dataset request and an OGC items request every 5 seconds (196
-requests) all answered 200. An ingest started while the app service was still
-rolling ran on the 1.30.0 tasks against the migrated schema and passed.
-Migrations 0103 to 0108 ran, as the migrate task's CloudWatch log showed. The
+seconds, and the load balancer first answered 1.35.0 3 minutes 11 seconds
+after the apply began. Over the eight and a half minutes around the upgrade,
+from just before the apply to 5 minutes after it, 51 health checks, ten
+seconds apart, all answered 200, and a dataset request and an OGC items
+request every 5 seconds (196 requests) all answered 200. An `ingest-smoke.sh`
+run started after the migrate task had finished, while the load balancer still
+answered 1.30.0, and passed; which worker revision ran its jobs was not
+recorded. Migrations 0103 to 0108 ran, as the migrate task's CloudWatch log showed. The
 baseline vector and raster tile still served and a second `ingest-smoke.sh`
 passed. On 1.35.0 a dataset export with one comparison in `where` answered 200
 and one with a function call answered 400. A plan afterwards proposed no

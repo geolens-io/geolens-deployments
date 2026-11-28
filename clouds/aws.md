@@ -77,9 +77,9 @@ RDS requires TLS, so set `DATABASE_SSL_MODE=require`.
 ### ECS database boundary
 
 The ECS recipe currently gives the RDS master login to the API, worker and
-migration task. GeoLens 1.30.0 supports canonical runtime-role settings, but
-the published API image does not include the repository-level managed-database
-bootstrap/reconciliation helper that the recipe would need to create and verify
+migration task. GeoLens supports canonical runtime-role settings, and from
+1.35.0 the `geolens-backup` image carries the managed-database bootstrap and
+reconciliation helper, but the recipe does not run it to create and verify
 that role. Keep organizations on separate RDS instances and keep the
 master credential inside that stack's Secrets Manager secret. Do not reuse one
 RDS cluster or hand end users the master credential, Terraform state or AWS

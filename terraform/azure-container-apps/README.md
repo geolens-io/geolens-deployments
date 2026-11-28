@@ -278,11 +278,14 @@ still reaches the groups the dataset already has, so check the grants on any dat
 republished during the rollout. Upgrade the Python SDK and CLI to 1.35 before you read
 the status of a version 2 job with them, because the 1.34 SDK raises on the new
 `manifest_groups_left_off` and `manifest_widening_kept` warnings. Every upload here is
-staged on the Azure Files share, and a finished upload that nothing has imported yet now
+staged on the Azure Files share, and a finished upload that nothing has claimed yet now
 waits there 24 hours before the stale sweep cancels it, or `PENDING_JOB_TIMEOUT_SECONDS`
-plus an hour if that is longer, where it waited an hour. Those files count against the
-share's quota. A replica still on 1.34.0 cancels such an upload after an hour, so finish
-the rollout before you upload a large version 2 batch. A dataset export's `where` filter
+plus an hour if that is longer, where it waited `PENDING_JOB_TIMEOUT_SECONDS`, an hour by
+default. Those files count against the share's quota. A file uploaded for a manifest is
+unclaimed until the manifest is applied. An upload sent through a dataset's
+**Re-upload** names the dataset it replaces and keeps the shorter timeout. A replica
+still on 1.34.0 cancels an unclaimed upload after the shorter timeout, so finish the
+rollout before you upload a large version 2 batch. A dataset export's `where` filter
 now takes one condition in a stated filter language and answers 400 for anything else,
 with no deprecation window, so check saved export links and scripts first. A table
 registered on 1.35.0, or refreshed on it while its `geom_4326` column is missing, gets

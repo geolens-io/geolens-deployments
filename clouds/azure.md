@@ -306,8 +306,8 @@ Upgrading to 1.32.0: migrations 0104 and 0105 add two nullable columns (the API
 key that created a map, and a dataset version's geometry columns) and widen the API
 key scope check to allow `map_author`. 1.31.0 replicas read none of them, so they keep
 serving during the rollout, though they refuse a `map_author` key. Both migrations wait at most 5 seconds for their locks, so on a busy catalog the
-migrate job can fail with a lock timeout. The apply then stops before the apps roll,
-and the previous revision keeps serving. Apply again.
+migrate job can fail with a lock timeout. Leave the apps on the previous release and
+run the migrate job again before rolling them onto 1.32.0.
 While both releases run, a 1.31.0 replica answers 403 to a tile URL that a 1.32.0
 replica signed for an embedded map, so embedded maps can miss tiles until the rollout
 finishes; a reload recovers. An admin transfer of a map now revokes its embed tokens.

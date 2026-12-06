@@ -396,8 +396,8 @@ raster republishes until you no longer need the rollback, or take the raster sto
 backup at the same point as the database backup and restore both together.
 
 Upgrading to 1.36.0: migrations 0109 to 0111 only add columns and a check
-constraint, so tasks still on 1.35.0 keep serving while they run. Migrations only move forward, so
-roll back from the pre-upgrade backup, not with a downgrade.
+constraint, so tasks still on 1.35.0 keep serving while they run. 0110 and 0111 wait at most 5 seconds for their locks, so on a busy catalog the migration can fail with a lock timeout. Leave the services on the previous release and run the migrate task again before rolling them onto 1.36.0. Migrations only move forward, so
+roll back from the pre-upgrade backup, not with a downgrade. Finish the rollout before you send publish manifests that remove map layers.
 Before you upgrade, check the Auth tab of the admin settings: an enabled
 generic OIDC provider now needs a discovery URL or an authorization endpoint,
 and one saved with neither no longer shows on the sign-in page, and a
@@ -410,7 +410,7 @@ as a one-off task, as in the recipe README. Then run `/app/.venv/bin/python -m s
 binds a table you registered, replaced from a file and restored to its registered
 version on 1.35 or earlier, as registered again. The second flags registered
 views whose `gid` repeats or is missing, which a refresh now flags too. Each
-exits 1 when something was locked or failed, so run it again. `MAX_RASTER_UNCOMPRESSED_MB`
+exits 1 when something was locked or failed, so run it again; for a failed repair check the logged exception first, and see UPGRADING.md for the skips that need your decision. `MAX_RASTER_UNCOMPRESSED_MB`
 is new, default 20480: a raster that comes to more than that many megabytes
 uncompressed is refused with `raster_too_large`. The api and the worker both read it,
 so set it on both task definitions if you change it, and raise it too if you raise `UPLOAD_MAX_SIZE_MB` well past its default.

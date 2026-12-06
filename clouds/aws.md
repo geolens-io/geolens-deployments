@@ -395,6 +395,31 @@ after such a republish points the dataset at a file that is gone, so hold manife
 raster republishes until you no longer need the rollback, or take the raster storage
 backup at the same point as the database backup and restore both together.
 
+Upgrading to 1.36.0: migrations 0109 to 0111 only add columns and a check
+constraint, so tasks still on 1.35.0 keep serving while they run. Migrations only move forward, so
+roll back from the pre-upgrade backup, not with a downgrade.
+Before you upgrade, check the Auth tab of the admin settings: an enabled
+generic OIDC provider now needs a discovery URL or an authorization endpoint,
+and one saved with neither no longer shows on the sign-in page, and a
+configuration export that holds it no longer imports. Once every task is on
+1.36.0, clear the stored map thumbnails and share images once, because those
+stored before 1.36 don't record their datasets and keep being served after the
+datasets change: run `/app/.venv/bin/python -m app.modules.catalog.maps.clear_unstamped_images`
+as a one-off task, as in the recipe README. Then run `/app/.venv/bin/python -m scripts.repair_restored_bindings` and
+`/app/.venv/bin/python -m app.processing.ingest.gid_uniqueness` once the same way. The first
+binds a table you registered, replaced from a file and restored to its registered
+version on 1.35 or earlier, as registered again. The second flags registered
+views whose `gid` repeats or is missing, which a refresh now flags too. Each
+exits 1 when something was locked or failed, so run it again. `MAX_RASTER_UNCOMPRESSED_MB`
+is new, default 20480: a raster that comes to more than that many megabytes
+uncompressed is refused with `raster_too_large`. The api and the worker both read it,
+so set it on both task definitions if you change it, and raise it too if you raise `UPLOAD_MAX_SIZE_MB` well past its default.
+An account can run at most two file or service previews at once, and a third
+answers 429. The api tasks share that count only when `REDIS_URL` is set; without it each api process counts on its own.
+The first sign-in password change applies only to an admin password that
+`install.sh` generated, and this setup sets none of that. Overlay authors:
+`EXTENSION_API_VERSION` is now 29.
+
 ## HTTPS
 
 Issue an ACM certificate, put an ALB in front with an HTTPS listener, and

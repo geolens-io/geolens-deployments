@@ -833,12 +833,12 @@ in an api pod with `kubectl exec`. Then run `/app/.venv/bin/python -m scripts.re
 binds a table you registered, replaced from a file and restored to its registered
 version on 1.35 or earlier, as registered again. The second flags registered
 views whose `gid` repeats or is missing, which a refresh now flags too. Each
-exits 1 when something was locked or failed, so run it again; for a failed repair check the logged exception first, and see UPGRADING.md for the skips that need your decision. `MAX_RASTER_UNCOMPRESSED_MB`
+exits 1 when something was locked or failed, so run it again; for a failed repair check the logged exception first, and see GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.36.0/UPGRADING.md#upgrade) for the skips that need your decision. `MAX_RASTER_UNCOMPRESSED_MB`
 is new, default 20480: a raster that comes to more than that many megabytes
 uncompressed is refused with `raster_too_large`. The api and the worker both read it,
 so set it in both `api.extraEnv` and `worker.extraEnv` if you change it, and raise it too if you raise `UPLOAD_MAX_SIZE_MB` well past its default.
 An account can run at most two file or service previews at once, and a third
-answers 429. The api replicas share that count only when `redis.url`, or a `REDIS_URL` key in the Secret, is set; without it each api process counts on its own.
+answers 429. The api replicas share that count only when they get a `REDIS_URL`, from `redis.url`, a `REDIS_URL` key in the Secret or `api.extraEnv`; without it each api process counts on its own.
 The first sign-in password change applies only to an admin password that
 `install.sh` generated, and the chart sets none of that. Overlay authors:
 `EXTENSION_API_VERSION` is now 29.

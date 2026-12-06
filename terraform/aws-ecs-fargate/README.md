@@ -379,12 +379,12 @@ as a one-off task, as in the section below. Then run `/app/.venv/bin/python -m s
 binds a table you registered, replaced from a file and restored to its registered
 version on 1.35 or earlier, as registered again. The second flags registered
 views whose `gid` repeats or is missing, which a refresh now flags too. Each
-exits 1 when something was locked or failed, so run it again; for a failed repair check the logged exception first, and see UPGRADING.md for the skips that need your decision. `MAX_RASTER_UNCOMPRESSED_MB`
+exits 1 when something was locked or failed, so run it again; for a failed repair check the logged exception first, and see GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.36.0/UPGRADING.md#upgrade) for the skips that need your decision. `MAX_RASTER_UNCOMPRESSED_MB`
 is new, default 20480: a raster that comes to more than that many megabytes
 uncompressed is refused with `raster_too_large`. The api and the worker both read it,
 so put it in `extra_env`, which both get, if you change it, and raise it too if you raise `UPLOAD_MAX_SIZE_MB` well past its default.
 An account can run at most two file or service previews at once, and a third
-answers 429. The api tasks share that count only when `cache_enabled` is true; without it each api process counts on its own.
+answers 429. The api tasks share that count only when they share a `REDIS_URL`: `cache_enabled` sets one, or pass your own through `extra_env` or `extra_secrets`; without it each api process counts on its own.
 The first sign-in password change applies only to an admin password that
 `install.sh` generated, and the recipe sets none of that. Overlay authors:
 `EXTENSION_API_VERSION` is now 29.

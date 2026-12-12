@@ -437,7 +437,7 @@ WHERE email IS NOT NULL
 GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
 ```
 
-No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others, with SQL or on the admin Users page; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate task exits nonzero, and the services stay on the task definition they run now, so the tasks on the previous release keep serving. The task's log lists the accounts. Fix them as above, then run the migrate task again before rolling the services onto 1.37.0. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
+No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate task exits nonzero, and the services stay on the task definition they run now, so the tasks on the previous release keep serving. The task's log lists the accounts. Fix them as above, then run the migrate task again before rolling the services onto 1.37.0. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
 
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
 

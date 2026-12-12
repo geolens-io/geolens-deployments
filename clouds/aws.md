@@ -420,7 +420,7 @@ The first sign-in password change applies only to an admin password that
 `install.sh` generated, and this setup sets none of that. Overlay authors:
 `EXTENSION_API_VERSION` is now 29.
 
-Upgrading to 1.37.0: migration 0112 adds one small table. Migration 0113 makes user names and emails unique regardless of letter case, and it stops the upgrade, changing nothing, when two accounts differ only in case, such as `Alice` and `alice`. Tasks still on 1.36.0 keep serving while both run, though sign-ups and account changes wait while 0113 builds its indexes. Before you upgrade, look for such accounts. Run it with `psql` as the master user, the way you ran the bootstrap SQL, from a host that can reach the instance.
+Upgrading to 1.37.0: migration 0112 adds one small table. Migration 0113 makes user names and emails unique regardless of letter case, and it stops the upgrade, changing nothing, when two accounts differ only in case, such as `Alice` and `alice`. Tasks still on the previous release keep serving while both run, though sign-ups and account changes wait while 0113 builds its indexes. Before you upgrade, look for such accounts. Run it with `psql` as the master user, the way you ran the bootstrap SQL, from a host that can reach the instance.
 
 ```sql
 SELECT 'username' AS field, tenant_id, lower(username) AS name,
@@ -437,7 +437,11 @@ WHERE email IS NOT NULL
 GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
 ```
 
-No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others, with SQL or on the admin Users page; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate task exits nonzero, and the services stay on the task definition they run now, so the tasks on 1.36.0 keep serving. The task's log lists the accounts. Fix them as below, then run the migrate task again before rolling the services onto 1.37.0. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade. `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset. Overlay authors: `EXTENSION_API_VERSION` is now 31.
+No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others, with SQL or on the admin Users page; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate task exits nonzero, and the services stay on the task definition they run now, so the tasks on the previous release keep serving. The task's log lists the accounts. Fix them as above, then run the migrate task again before rolling the services onto 1.37.0. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
+
+`AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
+
+Overlay authors: `EXTENSION_API_VERSION` is now 31.
 
 ## HTTPS
 

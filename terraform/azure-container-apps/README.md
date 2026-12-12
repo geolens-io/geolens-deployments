@@ -334,6 +334,29 @@ The first sign-in password change applies only to an admin password that
 `install.sh` generated, and the recipe sets none of that. Overlay authors:
 `EXTENSION_API_VERSION` is now 29.
 
+Upgrading to 1.37.0: migration 0112 adds one small table. Migration 0113 makes user names and emails unique regardless of letter case, and it stops the upgrade, changing nothing, when two accounts differ only in case, such as `Alice` and `alice`. Replicas still on the previous release keep serving while both run, though sign-ups and account changes wait while 0113 builds its indexes. Before you upgrade, look for such accounts. Run it with `psql` against the PostgreSQL server, from a host that can reach it.
+
+```sql
+SELECT 'username' AS field, tenant_id, lower(username) AS name,
+       array_agg(id ORDER BY created_at) AS ids,
+       array_agg(username ORDER BY created_at) AS spellings
+FROM catalog.users
+GROUP BY tenant_id, lower(username) HAVING count(*) > 1
+UNION ALL
+SELECT 'email', tenant_id, lower(email),
+       array_agg(id ORDER BY created_at),
+       array_agg(email ORDER BY created_at)
+FROM catalog.users
+WHERE email IS NOT NULL
+GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
+```
+
+No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate job fails, the apply stops before the apps roll, and the previous revision keeps serving. Read the failed execution's log with `az containerapp job logs show --resource-group <name>-rg --name <name>-migrate --execution <execution> --container migrate`, using the execution name the apply output prints; it lists the accounts. Fix them as above, then apply again. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
+
+The recipe's `titiler_version` default stays at 2.2.1, and the recipe sets `MALLOC_ARENA_MAX` on that container itself. `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
+
+Overlay authors: `EXTENSION_API_VERSION` is now 31.
+
 ## Configuration
 
 The variables cover the infrastructure and the application settings a first

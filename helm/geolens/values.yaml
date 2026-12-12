@@ -50,7 +50,7 @@ api:
   replicas: 2
   image:
     repository: ghcr.io/geolens-io/geolens-api
-    tag: "1.36.0"
+    tag: "1.37.0"
     pullPolicy: IfNotPresent
   publicAppUrl: "https://geolens.example.com"
   publicApiUrl: "https://geolens.example.com/api"
@@ -122,7 +122,7 @@ worker:
     enabled: false
   image:
     repository: ghcr.io/geolens-io/geolens-worker
-    tag: "1.36.0"
+    tag: "1.37.0"
     pullPolicy: IfNotPresent
   # The 4Gi memory limit matches the Compose prod default (WORKER_MEM_LIMIT) and
   # keeps one runaway ingest from starving the node. A large raster that gets
@@ -152,7 +152,7 @@ frontend:
     repository: ghcr.io/geolens-io/geolens-frontend
     # Must stay >= 1.4.9: older frontend images predate the parameterized
     # edge proxy (API_UPSTREAM) and cannot reach the api on Kubernetes.
-    tag: "1.36.0"
+    tag: "1.37.0"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
@@ -226,9 +226,8 @@ titiler:
     # Upstream ships security fixes as ordinary bugfix releases
     # with no advisory, and OSV carries nothing for rio-tiler or titiler.core,
     # so Dependabot cannot see this drift — bumps here are deliberate.
-    # 2.2.1 resolves rio-tiler 9.4.2, but rasterio stays 1.5.0 / GDAL 3.12.1
-    # (the PyPI wheel pins GDAL, not the titiler tag).
-    tag: "2.2.1"
+    # 2.5.1 matches the TiTiler image GeoLens 1.37.0 ships in its Compose file.
+    tag: "2.5.1"
     pullPolicy: IfNotPresent
   # uvicorn worker processes per titiler pod. Tile rendering is
   # CPU-bound under the GIL, so one worker renders one tile at a time and
@@ -267,11 +266,10 @@ titiler:
     maxReplicas: 6
     targetCPUUtilizationPercentage: 70
   priorityClassName: ""
-  # glibc malloc arena cap inside the titiler container. Slows
-  # (does not stop) TiTiler's RSS ratchet under concurrent tile reads; raise
-  # only if malloc contention shows up on many-core nodes. Mirrors the compose
-  # TITILER_MALLOC_ARENA_MAX knob.
-  mallocArenaMax: 2
+  # Optional glibc malloc arena cap inside the titiler container, for example 2.
+  # Empty sets none, as in compose: on TiTiler 2.4.1 the cap made a worker's
+  # memory grow faster under tile load, so size the memory limit instead.
+  mallocArenaMax: ""
   # TiTiler only reads managed raster objects. For least privilege, point this
   # at a pre-created Secret whose principal can GetObject only under rasters/*
   # and tenants/*/rasters/*. The empty existingSecret and default key names are

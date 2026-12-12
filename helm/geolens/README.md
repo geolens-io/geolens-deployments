@@ -843,6 +843,29 @@ The first sign-in password change applies only to an admin password that
 `install.sh` generated, and the chart sets none of that. Overlay authors:
 `EXTENSION_API_VERSION` is now 29.
 
+Upgrading to 1.37.0: migration 0112 adds one small table. Migration 0113 makes user names and emails unique regardless of letter case, and it stops the upgrade, changing nothing, when two accounts differ only in case, such as `Alice` and `alice`. Pods still on the previous release keep serving while both run, though sign-ups and account changes wait while 0113 builds its indexes. Before you upgrade, look for such accounts. Run it with `psql` against the same database the chart uses, from a host or pod that can reach it.
+
+```sql
+SELECT 'username' AS field, tenant_id, lower(username) AS name,
+       array_agg(id ORDER BY created_at) AS ids,
+       array_agg(username ORDER BY created_at) AS spellings
+FROM catalog.users
+GROUP BY tenant_id, lower(username) HAVING count(*) > 1
+UNION ALL
+SELECT 'email', tenant_id, lower(email),
+       array_agg(id ORDER BY created_at),
+       array_agg(email ORDER BY created_at)
+FROM catalog.users
+WHERE email IS NOT NULL
+GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
+```
+
+No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate hook Job fails, so Helm marks the upgrade failed, and the previous pods keep serving. The Job's log lists the accounts. Fix them as above, then run the upgrade again. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
+
+The chart's TiTiler image moves from 2.2.1 to 2.5.1. `titiler.mallocArenaMax` no longer defaults to 2, so TiTiler runs with no malloc arena cap, as in GeoLens's Compose file, where the cap made memory grow faster on TiTiler 2.4.1. To keep the cap, set `titiler.mallocArenaMax: 2`. An upgrade with `--reuse-values` keeps the earlier release's values, including the old image tags and the old cap; use `--reset-then-reuse-values` to pick up the new defaults. `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; on a cluster use `storage.s3AmbientCredentials` with a pod role as before.
+
+Overlay authors: `EXTENSION_API_VERSION` is now 31.
+
 ## Render locally
 
 The values below are placeholders for a template render, not credentials.

@@ -134,12 +134,11 @@ spec:
             - name: GDAL_HTTP_MERGE_CONSECUTIVE_RANGES
               value: "YES"
             {{- end }}
-            # Caps glibc malloc arenas, which slows (does not stop) TiTiler's RSS
-            # ratchet under concurrent tile reads. Mirrors compose's
-            # TITILER_MALLOC_ARENA_MAX and its default.
-            {{- if not (has "MALLOC_ARENA_MAX" $extraNames) }}
+            # No glibc arena cap by default, as in compose: on TiTiler 2.4.1 the cap made
+            # a worker's memory grow faster under tile load. titiler.mallocArenaMax sets one.
+            {{- if and .Values.titiler.mallocArenaMax (not (has "MALLOC_ARENA_MAX" $extraNames)) }}
             - name: MALLOC_ARENA_MAX
-              value: {{ .Values.titiler.mallocArenaMax | default 2 | quote }}
+              value: {{ .Values.titiler.mallocArenaMax | quote }}
             {{- end }}
             {{- if eq .Values.storage.backend "s3" }}
             # optional: with storage.s3AmbientCredentials, or a pre-created Secret

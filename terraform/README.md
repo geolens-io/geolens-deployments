@@ -66,19 +66,25 @@ a Bash shell, local state in the default workspace, a separate `.terraform`
 directory in each copy (`TF_DATA_DIR` unset) and no concurrent applies.
 Run the commands in the same shell. Stop on any failed command.
 
-1. Pick a recipe. Archive the released baseline outside the checkout, with
-   a private directory for state, inputs and evidence. The smoke test and
-   inventory use `jq`.
+1. Pick a recipe. Review both commits before giving the shell access to
+   a cloud account. Check the Terraform code, provider lockfiles and
+   `.github/ci` scripts. The candidate smoke test runs against the baseline
+   with its admin password before the first upgrade plan. Stop unless both
+   revisions are trusted. Archive the reviewed commits in a private
+   directory. The smoke test and inventory use `jq`.
 
    ```bash
    set -eo pipefail
    umask 077
    checkout=$(git rev-parse --show-toplevel)
    recipe=aws-ecs-fargate  # or azure-container-apps
+   baseline=$(git rev-parse --verify 'origin/main^{commit}')
+   revision=$(git rev-parse --verify 'HEAD^{commit}')
    scratch=$(mktemp -d)
-   git -C "$checkout" archive origin/main "terraform/$recipe" .github/ci | tar -x -C "$scratch"
+   git -C "$checkout" archive "$baseline" "terraform/$recipe" | tar -x -C "$scratch"
+   git -C "$checkout" archive "$revision" .github/ci | tar -x -C "$scratch"
+   ci="$scratch/.github/ci"
    cd "$scratch/terraform/$recipe"
-   ci="$checkout/.github/ci"
    ```
 
 2. Write `terraform.tfvars` with a short unused `name` and the previous
@@ -102,12 +108,12 @@ Run the commands in the same shell. Stop on any failed command.
    baseline, copies the inputs, state and any `recovery_override.tf`, then
    initializes with the candidate's provider lockfile and compares the
    copies with the originals. It leaves the baseline and backups in place.
-   If preparation fails, stop here. Once
-   the candidate applies, its state is authoritative even if the apply
-   failed partway. Never apply or destroy from the old copy again.
+   If preparation fails, stop here. Once the first apply starts in the
+   candidate directory, its state is authoritative even if the apply
+   fails partway. Never apply or destroy from the old copy again.
 
    ```bash
-   next=$("$ci/prepare-upgrade.sh" "$checkout" HEAD)
+   next=$("$ci/prepare-upgrade.sh" "$checkout" "$revision")
    cd "$next"
    ci=$(cd ../../.github/ci && pwd)
    ```
@@ -134,7 +140,13 @@ Run the commands in the same shell. Stop on any failed command.
    terraform plan -detailed-exitcode
    ```
 
-7. Save the inventory before teardown. Keep all files private. Only pipe
+7. Save the inventory before teardown. If you also rehearse an RDS
+   cutover, save a separate inventory as `aws-source.tsv` with the same
+   filter **before** changing the database binding. Record the source
+   instance ID, who will retire it and when. Once Terraform tracks the
+   restored database, a destroy leaves the source running.
+
+   Keep all files private. Only pipe
    the JSON state into the filter, since unfiltered output contains secrets.
 
    ```bash
@@ -156,6 +168,11 @@ Run the commands in the same shell. Stop on any failed command.
    "$ci/sweep-aws.sh" <name> <region> "$scratch/aws.tsv"
    "$ci/sweep-azure.sh" <name> <subscription-id>
    ```
+
+   After an RDS cutover, repeat the AWS sweep with
+   `"$scratch/aws-source.tsv"` in place of `"$scratch/aws.tsv"`.
+   Account for the source separately. Confirm its retirement or document
+   the owner and retention period before closing the rehearsal.
 
    A `LEFT` line makes the sweep exit 1. AWS requires a matching saved
    identifier in the same account, region and stack. Without an inventory

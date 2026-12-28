@@ -100,9 +100,10 @@ tile pool also caps concurrent uncached tile renders per process, so cutting it
 trades connections for tile throughput. The sandbox query limit follows the
 engine pool: it admits `(DB_POOL_SIZE + DB_MAX_OVERFLOW) / 3` at once.
 
-For an external transaction pooler, set `DB_USE_EXTERNAL_POOLER=true` on
-the api and worker. In GeoLens 1.35 and 1.37 the queue sets its search path
-inside the transaction, leaving it out of the connection startup options.
+In GeoLens 1.35 and 1.37, set `DB_USE_EXTERNAL_POOLER=true` on the api
+and worker when using an external transaction pooler. In that mode the
+queue sets its search path inside each transaction and omits it from the
+connection startup options.
 The [startup fix](https://github.com/geolens-io/geolens/pull/3276) makes
 that mode possible. Keep a direct connection for schema migrations and
 test the specific service with queued imports and tiles. The recipes use

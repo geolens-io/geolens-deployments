@@ -114,7 +114,6 @@ locals {
     VSI_CACHE                             = "TRUE"
     CPL_VSIL_CURL_CACHE_SIZE              = "16777216"
     GDAL_HTTP_MERGE_CONSECUTIVE_RANGES    = "YES"
-    MALLOC_ARENA_MAX                      = "2"
     # GDAL's /vsiaz/ reads its own variables, not the app's: the account name
     # alone here, and the same key as the app's under AZURE_STORAGE_ACCESS_KEY.
     AZURE_STORAGE_ACCOUNT = azurerm_storage_account.this.name

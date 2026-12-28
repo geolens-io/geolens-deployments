@@ -17,6 +17,12 @@ provision anything.
 
 ## Database: PostgreSQL Flexible Server
 
+A point-in-time restore creates a new endpoint. Stop writes, recover the
+matching blobs and update the database URL for the migration job, api and
+worker. Restart both apps on the new revisions. For Terraform-managed
+stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
+to keep later applies on the new endpoint.
+
 Create a Flexible Server on PostgreSQL 15 or newer, naming the database and the
 administrator login as you go. A server carries a `postgres` database and
 whatever administrator you asked for, so the `geolens` database in the DSN
@@ -433,6 +439,13 @@ GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
 ```
 
 No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate job fails, and the apps stay on the revision they run now, so the replicas on the previous release keep serving. The job execution's log lists the accounts: `az containerapp job logs show --resource-group <name>-rg --name <name>-migrate --execution <execution> --container migrate`, with the execution from `az containerapp job execution list`. Fix them as above, then run the migrate job again before rolling the apps onto 1.37.0. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
+
+The recipe pairs GeoLens 1.37.0 with TiTiler 2.5.1. When updating a
+manual deployment, remove the old `MALLOC_ARENA_MAX=2` setting from
+TiTiler and check that an upload still produces a tile.
+
+Pause new work and [drain requests and jobs](README.md#before-running-more-than-one-replica)
+before replacing 1.37.0 containers. The api and worker can miss the stop signal.
 
 `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
 

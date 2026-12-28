@@ -11,7 +11,9 @@ subscription='-var=subscription_id=00000000-0000-0000-0000-000000000000'
 accepted() {
   local name=$1 output
   shift
-  if ! output=$(terraform console -no-color "$subscription" "$@" <<< 'var.name' 2>&1); then
+  # Terraform can emit validation errors, print the value and still exit zero.
+  if ! output=$(terraform console -no-color "$subscription" "$@" <<< 'var.name != ""' 2>&1) ||
+     [[ "$output" != true ]]; then
     printf 'FAIL: %s was rejected:\n%s\n' "$name" "$output" >&2
     return 1
   fi
@@ -30,6 +32,12 @@ rejected() {
 }
 
 accepted 'the defaults'
+accepted 'a custom stack name' -var=name=team-geolens
+if accepted 'invalid positive control' -var=worker_concurrency=4 >/dev/null 2>&1; then
+  echo 'FAIL: a console diagnostic passed as an accepted input' >&2
+  exit 1
+fi
+echo 'PASS: a diagnostic and a value together fail the positive check'
 accepted 'ordinary names in both escape hatches' \
   '-var=extra_env={REGISTRATION_ENABLED="true"}' '-var=extra_secrets={OPENAI_API_KEY="sk-test"}'
 rejected 'a name with consecutive hyphens' 'name must be 3 to 20' '-var=name=team--geolens'
@@ -84,6 +92,8 @@ rejected 'two fixed app replicas on B1ms' 'B_Standard_B1ms has connections for o
 rejected 'two workers on B1ms' 'B_Standard_B1ms has connections for one worker only' '-var=worker_replicas=2'
 accepted 'two workers on a Burstable SKU with more connections' '-var=worker_replicas=2' '-var=db_sku_name=B_Standard_B2s'
 rejected 'two job slots on B1ms' 'B_Standard_B1ms has connections for one job slot only' '-var=worker_concurrency=2'
+rejected 'plain environment cannot replace worker slots' 'extra_env cannot set' '-var=extra_env={WORKER_CONCURRENCY="4"}'
+rejected 'a secret cannot replace worker slots' 'extra_secrets cannot redefine' '-var=extra_secrets={WORKER_CONCURRENCY="4"}'
 accepted 'two job slots on a larger SKU' '-var=worker_concurrency=2' '-var=db_sku_name=GP_Standard_D2ds_v5'
 accepted 'one api process on B1ms, set explicitly' '-var=extra_env={UVICORN_WORKERS="1"}'
 rejected 'two api processes on B1ms' 'B_Standard_B1ms has connections for one api process only' '-var=extra_env={UVICORN_WORKERS="2"}'

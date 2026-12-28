@@ -38,15 +38,31 @@ auth="@$work/auth"
 
 # Prints the dataset id once the worker has ingested the file.
 ingest() {
-  local file=$1 job status dataset
-  job=$(curl -sSf -X POST "$base/api/ingest/upload" -H "$auth" -F "file=@$file" | jq -r .job_id)
-  curl -sSf -X POST "$base/api/ingest/preview/$job" -H "$auth" > /dev/null
+  local file=$1 job status dataset result
+  # Bash clears errexit inside command substitutions. Check each request
+  # here so a failed upload or preview never starts a later step.
+  if ! job=$(curl -sSf -X POST "$base/api/ingest/upload" -H "$auth" -F "file=@$file" | jq -er '.job_id | strings') ||
+      [[ ! $job =~ ^[a-zA-Z0-9_-]+$ ]]; then
+    echo "upload of $file did not return a job id" >&2
+    return 1
+  fi
+  curl -sSf -X POST "$base/api/ingest/preview/$job" -H "$auth" > /dev/null || return 1
   curl -sSf -X POST "$base/api/ingest/commit/$job" -H "$auth" \
-    -H 'Content-Type: application/json' -d "{\"title\": \"smoke $(basename "$file")\"}" > /dev/null
+    -H 'Content-Type: application/json' -d "{\"title\": \"smoke $(basename "$file")\"}" > /dev/null || return 1
   for _ in $(seq 1 60); do
-    read -r status dataset < <(curl -sSf "$base/api/jobs/$job" -H "$auth" | jq -r '"\(.status) \(.dataset_id // "")"')
+    if ! result=$(curl -sSf "$base/api/jobs/$job" -H "$auth" |
+        jq -er 'select(.status | type == "string" and length > 0) | "\(.status) \((.dataset_id | strings) // "")"'); then
+      echo "could not read the status of ingest job $job" >&2
+      return 1
+    fi
+    read -r status dataset <<< "$result"
     case "$status" in
-      complete) echo "$dataset"; return 0 ;;
+      complete)
+        if [[ ! $dataset =~ ^[a-zA-Z0-9_-]+$ ]]; then
+          echo "completed ingest job $job did not return a dataset id" >&2
+          return 1
+        fi
+        echo "$dataset"; return 0 ;;
       failed)
         echo "ingest of $file failed:" >&2
         curl -sS "$base/api/jobs/$job" -H "$auth" >&2

@@ -703,16 +703,22 @@ restored database.
    checksums with the backup. An unversioned bucket needs an independent
    copy. Keep the original instance and object versions for rollback.
 4. Save any existing `recovery_override.tf` outside the recipe. In the
-   recovery copy, set `identifier` in that file to the restored instance's
-   `DBInstanceIdentifier`. For a first recovery, create the file as follows.
+   recovery copy, create or update that file with the restored instance's
+   `DBInstanceIdentifier`. If `skip_final_snapshot = false`, choose a
+   unique final snapshot name unused in this account and region. Keep
+   that name fixed across runs. RDS has no future snapshot name to import,
+   and the recipe normally ignores changes to it. Override `ignore_changes`
+   so Terraform records the name in state for deletion.
 
    ```hcl
    resource "aws_db_instance" "this" {
-     identifier_prefix = null
-     identifier        = "<restored-identifier>"
+     identifier_prefix         = null
+     identifier                = "<restored-identifier>"
+     final_snapshot_identifier = var.skip_final_snapshot ? null : "<unused-final-snapshot-name>"
 
      lifecycle {
        prevent_destroy = true
+       ignore_changes  = [engine_version]
      }
    }
    ```
@@ -751,6 +757,8 @@ restored database.
 5. Require one import of the restored instance. Stop if the plan would
    create, replace or delete a database, bucket or network. Verify any
    password and storage autoscaling changes on the restored instance.
+   Check that the plan sets `final_snapshot_identifier` to the chosen
+   name when taking a final snapshot and leaves it unset when skipping it.
    Both services must stay at zero until you resume them.
    The new endpoint must update the Secrets Manager version, replace
    the three task definitions and rerun the migration before the
@@ -787,13 +795,16 @@ and delete markers that match the source. Verify the object checksums.
    unexpected ID. Never replace the current state with the old backup.
 2. Move `recovery_import.tf` outside the recipe if still present. Restore
    the previous `recovery_override.tf` or remove the new one if none existed.
-   If the address is now unbound, use step 4's import block with the source
-   `DBInstanceIdentifier`. Make sure the override pins that same identifier,
-   creating it as in step 4 if needed. Keep it on future runs.
+   If the address is unbound, use step 4's import block and override
+   with the source `DBInstanceIdentifier` in both. Even in a saved
+   override, set `ignore_changes = [engine_version]` and pin a separate,
+   unused final snapshot name for the source (`null` when skipping
+   snapshots). Keep the override on future runs.
 3. Run `terraform plan -out=rollback.tfplan`. Require exactly one source
    import if unbound, otherwise none. Keep both counts at zero and reject
    any database, bucket or network creation, replacement or deletion.
-   Review password and storage changes. An endpoint change must update
+   Check the source's final snapshot setting as in step 5. Review
+   password and storage changes. An endpoint change must update
    the pinned secret and task definitions and rerun the migration.
    Run `terraform apply rollback.tfplan` only after review. Move any
    completed import file out. Verify migration success and repeat step 6
@@ -836,9 +847,20 @@ deletion.
 
 ## Teardown
 
-After a database cutover, use the recovery directory and follow the
-[cutover checklist](../README.md#rehearsing-a-database-cutover) before
-removing `prevent_destroy`. Keep the name in `recovery_override.tf`.
+After importing either database, use the recovery directory. Before removing
+`prevent_destroy`, run `terraform state show aws_db_instance.this`. Stop
+unless `resource_id` matches the active instance's `DbiResourceId` and
+`skip_final_snapshot` matches the stack inputs. If taking a final snapshot,
+verify that `final_snapshot_identifier` matches the pinned name and that
+the name is still unused in RDS. If skipping it, expect no snapshot name.
+Correct any snapshot name mismatch in the override, review and apply the
+change, then recheck state. Require `terraform plan -detailed-exitcode`
+to exit 0.
+
+Follow the [cutover checklist](../README.md#rehearsing-a-database-cutover).
+Remove only `prevent_destroy` from `recovery_override.tf`. Keep both
+identifiers and `ignore_changes` in place. Review `terraform plan -destroy`
+against the inventory before proceeding.
 
 ```sh
 terraform destroy
@@ -1034,7 +1056,9 @@ worker override keeps its desired count at zero. Both pairs of datasets
 served after the switch, the exported point names and coordinates matched,
 and a new upload passed. The follow-up plan showed no changes.
 
-After verification, the source instance was retired and one destroy
+The trial used `skip_final_snapshot = true`. It did not exercise a final
+snapshot on deletion or the reverse import. After verification, the
+source instance was retired and one destroy
 removed all 48 managed resources in 7 minutes 46 seconds. An automated
 RDS snapshot in the first sweep disappeared on its own. The second
 sweep found only the app secret in its seven-day recovery window.

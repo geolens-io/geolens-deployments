@@ -117,7 +117,7 @@ variable "public_app_url" {
       !var.production_profile || (
         var.acm_certificate_arn != "" &&
         startswith(var.public_app_url, "https://") &&
-        can(regex("^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", trimsuffix(var.public_app_url, "/"))) &&
+        can(regex("^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", trimsuffix(var.public_app_url, "/"))) &&
         length(trimprefix(trimsuffix(var.public_app_url, "/"), "https://")) <= 253
       )
     )

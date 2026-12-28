@@ -51,7 +51,7 @@ assert_profile_rejected \
   'With acm_certificate_arn set, public_app_url must be HTTPS' \
   -var=public_app_url=http://maps.example.org
 assert_profile_valid 'origin with a trailing slash' -var=public_app_url=https://geo-1.example.org/
-for host in geo..example.org geo.-example.org geo-.example.org "$(printf '%064d' 0).example.org" "$(printf '%060d.' 1 2 3 4 5)com"; do
+for host in 192.0.2.1 geo..example.org geo.-example.org geo-.example.org "$(printf '%064d' 0).example.org" "$(printf '%060d.' 1 2 3 4 5)com"; do
   assert_profile_rejected 'invalid production hostname' \
     'production_profile also requires a public hostname' "-var=public_app_url=https://$host"
 done

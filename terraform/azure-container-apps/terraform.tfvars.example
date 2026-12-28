@@ -6,9 +6,10 @@ subscription_id = "00000000-0000-0000-0000-000000000000"
 name     = "geolens"
 location = "westus3"
 
-# Pin the release you want. Bumping this re-runs migrations, then rolls both
-# apps onto a new revision.
-geolens_version = "1.35.0"
+# Changing the GeoLens pin reruns migrations, then rolls both apps.
+# Bumping only TiTiler updates the sidecar without rolling the worker.
+geolens_version = "1.37.0"
+titiler_version = "2.5.1"
 
 # Leave empty to serve on the app's own *.azurecontainerapps.io address, which
 # already has HTTPS. Set it once a custom domain is bound (see the README).

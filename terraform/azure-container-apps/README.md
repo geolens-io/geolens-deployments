@@ -359,7 +359,15 @@ GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
 
 No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate job fails, the apply stops before the apps roll, and the previous revision keeps serving. Read the failed execution's log with `az containerapp job logs show --resource-group <name>-rg --name <name>-migrate --execution <execution> --container migrate`, using the execution name the apply output prints; it lists the accounts. Fix them as above, then apply again. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
 
-The recipe's `titiler_version` default stays at 2.2.1, and the recipe sets `MALLOC_ARENA_MAX` on that container itself. `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
+The defaults are GeoLens 1.37.0 and TiTiler 2.5.1. Update
+`geolens_version` and `titiler_version` together if your inputs pin them.
+The recipe no longer sets `MALLOC_ARENA_MAX` on TiTiler. Check any custom
+container definitions for a leftover cap of 2.
+
+Pause new work and [drain requests and jobs](../../clouds/README.md#before-running-more-than-one-replica)
+before replacing 1.37.0 containers. The api and worker can miss the stop signal.
+
+`AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
 
@@ -396,6 +404,8 @@ fails on any of them (`reserved_env` in `variables.tf` has the full list):
 - The secrets the recipe generates: `DATABASE_URL_OVERRIDE`, `JWT_SECRET_KEY`,
   `SECRET_ENCRYPTION_KEY`, `AZURE_STORAGE_ACCOUNT_KEY`, `REDIS_URL` and the two
   `GEOLENS_ADMIN_*` values.
+- `WORKER_CONCURRENCY` comes from `worker_concurrency`. If you previously
+  set it in either map, move the value to that input before upgrading.
 - Its own wiring: `SECRETS_REVISION`, `GEOLENS_BOOTSTRAP_B64`,
   `GEOLENS_API_RUN_MIGRATIONS`, `UPLOAD_STAGING_DIR`, `WORKER_SHUTDOWN_TIMEOUT`
   and the api-only `PROMETHEUS_MULTIPROC_DIR`.
@@ -582,22 +592,158 @@ requires, adds about $12 a month.
 
 ## Backups and restore
 
-Flexible Server keeps automated backups for `backup_retention_days` (7 by
-default, up to 35) and restores to any point in that window, always into a new
-server:
+Flexible Server keeps automated backups for `backup_retention_days`
+(7 by default, up to 35) and restores to a new server. This recipe
+does not enable blob versioning or soft delete. Make a separate backup
+or take snapshots of the blobs before a rehearsal. The database backup
+contains neither the blobs nor the staging share.
 
-```sh
-az postgres flexible-server restore --resource-group <name>-rg \
-  --name <new-server> --source-server <server> \
-  --restore-time 2026-09-23T12:00:00Z
-```
+Follow the [cutover and rollback checklist](../README.md#rehearsing-a-database-cutover)
+and section 3 of the [GeoLens runbook](https://github.com/geolens-io/geolens/blob/v1.37.0/RUNBOOK.md)
+for managed PostgreSQL. Keep the original server until you've tested the
+new revisions.
 
-The new server has a new name, and this module generates the DSN from its own
-server, so repointing the stack at a restored database is a manual step:
-follow section 3 of the GeoLens [RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md)
-for the managed-PostgreSQL restore, and rehearse it before you rely on it.
-Blob Storage has no versioning or soft delete here; turn them on if you want
-them.
+Before draining the disposable stack, restrict frontend access to the
+operator. A cutover apply can undo a rule set in the Azure portal.
+In the private, initialized recovery copy, edit the existing `ingress`
+block of `azurerm_container_app.app` in `containerapps.tf`. Keep the port,
+traffic weights and other settings intact. A partial override would
+replace the whole block. Use a single
+[`ip_security_restriction`](https://learn.microsoft.com/en-us/azure/container-apps/ip-restrictions)
+with `name = "recovery"`, `action = "Allow"` and `ip_address_range` set
+to the operator's dedicated public IPv4 address as a `/32`. Don't use a
+shared egress address or proxy.
+
+Record the running image tags and settings and keep them for this first
+apply. Review and apply a separate plan that changes only the ingress rule.
+Confirm that `/api/health` returns 200 from the operator's address and
+that ingress denies the same request from another public address.
+Stop if either check fails. Every cutover and rollback plan must keep
+this as the sole IP restriction.
+
+1. Drain uploads and jobs so that the staging share holds no in-flight
+   work. [Stop both Container Apps](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/stop?view=rest-resource-manager-containerapps-2025-01-01)
+   and wait until each reports `Stopped`. Pause any other writers. Take a
+   UTC recovery point and matching blob snapshots. For incident recovery
+   use backups from before the loss and account for later writes.
+2. Restore into the same resource group, delegated subnet and private
+   DNS zone. Set `rg` to the group, `source` to the full server resource
+   ID, `restored` to a new server name and `point` to the UTC timestamp.
+   Use the subnet and zone resource IDs from the original server.
+
+   ```bash
+   az postgres flexible-server restore --resource-group "$rg" \
+     --name "$restored" --source-server "$source" --restore-time "$point" \
+     --subnet "$subnet" --private-dns-zone "$zone"
+   server_id=$(az postgres flexible-server show -g "$rg" -n "$restored" --query id -o tsv)
+   ```
+
+3. Check the new FQDN, private DNS, disabled public access and the
+   `geolens` database. Restore the blobs to their original keys from the
+   matching backup and verify checksums. The storage account allows only
+   the apps subnet. Run the file checks there.
+4. With both apps stopped, pin `geolens_version` and `titiler_version`
+   in the recovery copy before planning the cutover. For same-version
+   recovery, keep the source versions and settings. For a release
+   rollback, use the previous pair and settings recorded with the
+   pre-upgrade backup. Rebinding the server triggers the migrate job
+   on apply. Newer defaults could upgrade the restored database again.
+
+   Leave `random_string.suffix` alone. Changing it also renames the
+   storage account and any cache. In the recovery copy, put just the
+   server's new name in `recovery_override.tf`. Keep this private override
+   with the stack inputs for every subsequent run, even after rollback.
+
+   ```hcl
+   resource "azurerm_postgresql_flexible_server" "this" {
+     name = "<restored-name>"
+
+     lifecycle {
+       prevent_destroy = true
+     }
+   }
+   ```
+
+   Back up the state. Verify that the dry run selects only the three
+   original database resources, then rebind all three.
+
+   ```bash
+   bindings=(azurerm_postgresql_flexible_server_configuration.extensions
+             azurerm_postgresql_flexible_server_database.geolens
+             azurerm_postgresql_flexible_server.this)
+   terraform state rm -dry-run "${bindings[@]}"
+   terraform state rm "${bindings[@]}"
+   terraform import azurerm_postgresql_flexible_server.this "$server_id"
+   terraform import azurerm_postgresql_flexible_server_database.geolens \
+     "$server_id/databases/geolens"
+   terraform import azurerm_postgresql_flexible_server_configuration.extensions \
+     "$server_id/configurations/azure.extensions"
+   terraform plan -out=cutover.tfplan
+   ```
+
+5. Confirm all three bindings in state point to the selected server.
+   Stop if the plan would create, replace or delete the server, database,
+   network, storage or cache. Check the extension allowlist, login and
+   any password update. The restore can turn off storage auto-growth,
+   which the recipe re-enables. The new endpoint changes the secret and
+   `SECRETS_REVISION` on the migrate job and both apps. Review the plan
+   for these changes and a new migration run. Before applying, check
+   the planned image tags for the migrate job, frontend, api, worker
+   and TiTiler against the selected versions. Apply the reviewed plan
+   with `terraform apply cutover.tfplan`.
+6. Confirm that `terraform output -raw database_fqdn` names the restored
+   server. Confirm that the migrate job ran successfully with the expected
+   image tag and that the migration revision matches the selected release.
+   If a newer migration touched the rollback target, isolate that server
+   and restore a fresh copy from the untouched pre-upgrade backup.
+   Before starting either app, verify in Azure that only the operator's
+   address is allowed.
+   [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
+   each stopped app and wait for healthy revisions. Repeat both access
+   checks and verify the running image tags on both apps before testing
+   the data. In the running api and worker,
+   compare just the hostname in `DATABASE_URL_OVERRIDE` with the
+   server's FQDN in Azure. Never print the full URL. A manual secret
+   edit leaves Terraform and possibly running replicas on the old
+   endpoint. Run the
+   [cutover checks](../README.md#rehearsing-a-database-cutover)
+   from the operator's address.
+
+To switch back after an interrupted import or failed check on the
+disposable stack, keep the ingress rule in place and other writers paused.
+If you started the apps, drain and stop them again as in step 1. Confirm both
+report `Stopped` and wait for any migration to finish. If the restored
+server accepted writes, including test uploads,
+preserve both databases and the files. Reconcile those writes and their
+files before switching back.
+
+1. Verify the original server's ID (`$source`) and FQDN in Azure. Restore
+   the version pins and settings that match its migration revision.
+   Keep the ingress restriction and `prevent_destroy` in place. Set
+   `name` in `recovery_override.tf` to its original name
+   (`${source##*/}` in Bash).
+2. Back up the current state. Check each address in `bindings` with
+   `terraform state list` and match its ID with `terraform state list -id=ID`.
+   Leave original bindings alone. Stop on any unknown ID. Run
+   `terraform state rm -dry-run` then `terraform state rm` only on addresses
+   bound to the restored server or its children. Repeat only the missing
+   imports from step 4 in order, substituting `$source`
+   for `$server_id` in the server, `/databases/geolens` and
+   `/configurations/azure.extensions` IDs.
+3. Verify all three bindings point to the original server. Restore any
+   changed blobs to match it and check their hashes and the staging share.
+   Make a fresh plan and repeat steps 5 and 6 against the original FQDN.
+   If the endpoint never changed, the apps and job may need no update.
+
+Only after all checks pass on the selected server, restore the previous
+ingress policy in the recovery copy. Review and apply a separate plan
+that changes only ingress, then resume other writers.
+
+Azure keeps billing for the server outside Terraform state (the original
+after cutover or the restored copy after rollback). Once checks pass
+and you no longer need it, verify the unused server's ID and retire it
+separately before teardown. It can block subnet or resource group removal.
+Deleting the resource group in Azure deletes even servers outside state.
 
 To guard the data against a stray delete, an Owner can lock the resource
 group:
@@ -614,6 +760,10 @@ the lock first.
 
 ## Teardown
 
+After a database cutover, use the recovery directory and follow the
+[cutover checklist](../README.md#rehearsing-a-database-cutover) before
+removing `prevent_destroy`. Keep the name in `recovery_override.tf`.
+
 ```sh
 terraform destroy
 ```
@@ -625,13 +775,13 @@ environment, and the Log Analytics workspace is purged rather than
 soft-deleted, so its name is free for the next apply. Take a restore point or
 copy the data first if you need it.
 
-azurerm 5.8 still reports every Container App, job and environment delete as
-a failure, `polling after Delete: ... Content-Type "" was not implemented`,
-although the delete goes through
-([hashicorp/terraform-provider-azurerm#33433](https://github.com/hashicorp/terraform-provider-azurerm/issues/33433)).
-Each report stops the destroy, so run it until it completes. Expect four runs:
-the first stops at the apps, the second at the job, the third at the
-environment after about twenty minutes, and the fourth removes the rest.
+AzureRM 5.8 sometimes reported `polling after Delete: ... Content-Type "" was
+not implemented` after deleting a Container App, job or environment
+([provider report](https://github.com/hashicorp/terraform-provider-azurerm/issues/33433)).
+The November validation completed in one run. If a delete reports a polling
+error, inspect the remaining resources in this stack's groups and review
+`terraform plan -destroy`. Retry only after confirming what is left and
+that no delete is still running.
 
 If the region had no Network Watcher yet, creating the virtual network made
 Azure add `NetworkWatcher_<region>` to `NetworkWatcherRG`. Terraform does not
@@ -671,7 +821,7 @@ handed its URL to the api and worker, and the migrate job ran 0082 and 0083.
 served vector and raster tiles. A Sentinel-2 item from Earth Search,
 registered by reference through `/api/services/stac/import`, served a raster
 tile through the edge, and the api logged titiler's reads on
-`/internal/raster-relay/`. The destroy took the four runs Teardown describes.
+`/internal/raster-relay/`. The destroy took four runs.
 
 Upgraded in place on 2026-10-18 in westus3: this recipe applied GeoLens 1.25.1
 with the defaults, cache off, then 1.26.0 over it, and the stack was
@@ -698,8 +848,7 @@ on the baseline still served their collection items and raster tile, and
 `.github/ci/ingest-smoke.sh` passed before and after. A forced failover
 (`az postgres flexible-server restart --failover Forced`) swapped the zones
 with about a minute of failed health checks, and a plan afterwards proposed
-no changes. The destroy took the four runs Teardown describes, and the sweep
-found nothing left.
+no changes. The destroy took four runs, and the sweep found nothing left.
 
 On 2026-10-20 in westus3, the previous recipe applied GeoLens 1.26.0 with the
 defaults (`B_Standard_B1ms`), and this one was applied over it. Both apps and
@@ -714,11 +863,11 @@ the Managed Redis instance and an HTTP scale rule at 50 concurrent requests,
 with health at 200 throughout. Moving to `GP_Standard_D2ds_v5` restarted the
 server, and GeoLens was unavailable for about five minutes. Turning on
 `zone_redundancy_enabled` replaced the environment, both apps, the migrate job
-and the staging mount, and the deletes took the four runs Teardown describes.
+and the staging mount. The deletes took four runs.
 The new environment reported zone redundancy, the datasets ingested before the
 upgrade still served, and the smoke test passed. A plan of this recipe against
-the stack afterwards proposed no changes. The destroy took the four runs
-Teardown describes, and the sweep found nothing left.
+the stack afterwards proposed no changes. The destroy took four runs, and
+the sweep found nothing left.
 
 On 2026-10-22 in westus, the previous recipe applied GeoLens 1.26.0 with the
 defaults (`B_Standard_B1ms`), and this one was applied over it. Only the app
@@ -729,8 +878,8 @@ seconds apart, until the new revision took all traffic, and the next plan
 proposed no changes. The baseline datasets still served their collection items
 and raster tile, and `.github/ci/ingest-smoke.sh` passed again. The server's
 `active_connections` metric, which counts Azure's own sessions too, peaked at
-26 during the rollout and the smoke test. The destroy took the four runs
-Teardown describes, and the sweep found nothing left. That morning westus3
+26 during the rollout and the smoke test. The destroy took four runs, and
+the sweep found nothing left. That morning westus3
 refused to create the B1ms server (`SkuNotAvailable`), although Azure lists the
 SKU there.
 
@@ -747,8 +896,8 @@ started as the apps began rolling and passed, and a second run while the
 the Log Analytics workspace showed. The baseline vector and raster tile still
 served, a further smoke passed, and a group probe returned 200 `restricted` to
 a member and 404 to a non-member and to an anonymous caller. The destroy took
-the four runs Teardown describes (the first three stop on the azurerm
-Content-Type delete errors), and the sweep found nothing left.
+four runs. The first three stopped on AzureRM Content-Type delete errors.
+The sweep found nothing left.
 
 On 2026-11-07 in westus, with the cache off, this recipe applied GeoLens 1.27.1
 (8 minutes 59 seconds) and was then upgraded in place to 1.30.0 on the same
@@ -762,9 +911,9 @@ and an OGC items request every 5 seconds (508 requests) all answered 200. An
 passed. Migrations 0095 to 0102 ran, as the Log Analytics workspace showed. The
 baseline vector and raster tile still served, a further smoke passed, a dataset
 set to `restricted` answered 200 to the admin and 404 to an anonymous caller,
-and a plan afterwards proposed no changes. The destroy took the four runs
-Teardown describes (the third sat on the environment for about 25 minutes), and
-the sweep found nothing left.
+and a plan afterwards proposed no changes. The destroy took four runs.
+The third waited about 25 minutes for the environment. The sweep found
+nothing left.
 
 westus3 refused the `B_Standard_B1ms` Flexible Server with `SkuNotAvailable`
 about 5 minutes into the apply, although `az postgres flexible-server
@@ -783,8 +932,8 @@ passed. Migrations 0103 to 0108 ran, as the migrate job's log showed. The baseli
 vector and raster tile still served and a further smoke passed. On 1.35.0 a
 dataset export with one comparison in `where` answered 200 and one with a
 function call answered 400. The destroy completed in one run (24 resources,
-about 24 minutes, most of it the Container Apps environment) instead of the
-four runs Teardown describes, and the sweep found nothing left.
+about 24 minutes, most of it the Container Apps environment). The sweep
+found nothing left.
 
 westus refused the `B_Standard_B1ms` Flexible Server with `SkuNotAvailable`
 twice earlier that day, although Azure listed it as available there. The run
@@ -794,3 +943,26 @@ Reusing a stack name right after destroying it hit intermittent ARM 404s on
 resources that existed (the virtual network, its subnets, the private DNS
 zone), and Terraform dropped them from state; the leftovers had to be deleted
 by hand. Use a fresh stack name for each run.
+
+On 2026-12-27 in centralus, a disposable B1ms stack without Redis
+upgraded from GeoLens 1.35.0 to 1.37.0 and TiTiler 2.2.1 to 2.5.1 using
+AzureRM 5.16.0. The 0113 preflight found no conflicts. Migrations 0109
+through 0113 and the three 1.36 maintenance commands completed. The apply
+took 108 seconds. All 24 health checks during and after the upgrade returned
+200. The first 1.37.0 response came 160 seconds after the apply began.
+Both original features and the raster tile still served. Fresh ingestion
+passed, and the plan using the new defaults showed no changes.
+
+With both apps stopped, Flexible Server restored to 20:02:09 UTC on a
+new private endpoint in 7 minutes 14 seconds. All 12 blobs restored from
+snapshots matched their checksums. Importing the server, database and
+extension configuration kept the storage account in place. The cutover
+apply took 211 seconds. The apps stayed stopped until explicitly started.
+Health requests timed out during initial activation and again on restart.
+After activation, both pairs of datasets served, the exported point names
+and coordinates matched, and a new upload passed. The follow-up plan
+showed no changes. After retiring the source, one destroy removed all
+24 managed resources in 23 minutes 53 seconds. The sweep found nothing left.
+The trial covered same-version recovery on GeoLens 1.37.0 and TiTiler
+2.5.1. It did not test a release rollback, the operator-only ingress
+rule or reverting the bindings after a partial import.

@@ -7,3 +7,4 @@ crash.log
 *.tfvars
 !terraform.tfvars.example
 backend.tf
+recovery_override.tf

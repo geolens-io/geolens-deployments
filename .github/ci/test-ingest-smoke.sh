@@ -18,6 +18,10 @@ step() {
   if [ "$broken" = "$1" ]; then exit 22; fi
 }
 args=" $* "
+[[ $args =~ [[:space:]]--max-time[[:space:]][1-9][0-9]*[[:space:]] ]] || {
+  echo 'FAIL: request lacks a timeout' >&2
+  exit 1
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) tile=$2; shift ;;
@@ -35,7 +39,9 @@ while [ "$#" -gt 0 ]; do
     */api/ingest/commit/*) step commit; exit 0 ;;
     */api/jobs/*)
       step poll
-      if [ "$broken" = pending ] && ! grep -q sleep "$calls"; then
+      marker="$calls.pending-${1##*/}"
+      if [ "$broken" = pending ] && [ ! -e "$marker" ]; then
+        : > "$marker"
         echo '{"status":"running"}'
         exit 0
       fi
@@ -114,7 +120,14 @@ for broken in none pending upload missing-job invalid-job preview commit poll mi
   case "$broken" in
     none|pending)
       [ "$code" = 0 ]
-      if [ "$broken" = pending ]; then grep -q sleep "$calls"; fi
+      if [ "$broken" = pending ]; then
+        grep -q sleep "$calls"
+        waits='upload preview commit poll sleep poll'
+        [ "$(paste -sd ' ' "$calls")" = "$waits $waits" ] || {
+          echo 'FAIL: both jobs must wait for completion' >&2
+          exit 1
+        }
+      fi
       grep -q 'vector dataset original-vector ingested' "$work/result"
       grep -q 'raster dataset original-raster ingested' "$work/result"
       continue ;;

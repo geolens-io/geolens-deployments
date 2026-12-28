@@ -614,7 +614,8 @@ with `name = "recovery"`, `action = "Allow"` and `ip_address_range` set
 to the operator's dedicated public IPv4 address as a `/32`. Don't use a
 shared egress address or proxy.
 
-Review and apply a separate Terraform plan that changes only this rule.
+Record the running image tags and settings and keep them for this first
+apply. Review and apply a separate plan that changes only the ingress rule.
 Confirm that `/api/health` returns 200 from the operator's address and
 that ingress denies the same request from another public address.
 Stop if either check fails. Every cutover and rollback plan must keep
@@ -641,7 +642,14 @@ this as the sole IP restriction.
    `geolens` database. Restore the blobs to their original keys from the
    matching backup and verify checksums. The storage account allows only
    the apps subnet. Run the file checks there.
-4. Leave `random_string.suffix` alone. Changing it also renames the
+4. With both apps stopped, pin `geolens_version` and `titiler_version`
+   in the recovery copy before planning the cutover. For same-version
+   recovery, keep the source versions and settings. For a release
+   rollback, use the previous pair and settings recorded with the
+   pre-upgrade backup. Rebinding the server triggers the migrate job
+   on apply. Newer defaults could upgrade the restored database again.
+
+   Leave `random_string.suffix` alone. Changing it also renames the
    storage account and any cache. In the recovery copy, put just the
    server's new name in `recovery_override.tf`. Keep this private override
    with the stack inputs for every subsequent run, even after rollback.
@@ -679,15 +687,21 @@ this as the sole IP restriction.
    any password update. The restore can turn off storage auto-growth,
    which the recipe re-enables. The new endpoint changes the secret and
    `SECRETS_REVISION` on the migrate job and both apps. Review the plan
-   for these changes and a new migration run. Apply the reviewed plan
+   for these changes and a new migration run. Before applying, check
+   the planned image tags for the migrate job, frontend, api, worker
+   and TiTiler against the selected versions. Apply the reviewed plan
    with `terraform apply cutover.tfplan`.
-6. Confirm that the migration succeeded and
-   `terraform output -raw database_fqdn` names the restored server.
+6. Confirm that `terraform output -raw database_fqdn` names the restored
+   server. Confirm that the migrate job ran successfully with the expected
+   image tag and that the migration revision matches the selected release.
+   If a newer migration touched the rollback target, isolate that server
+   and restore a fresh copy from the untouched pre-upgrade backup.
    Before starting either app, verify in Azure that only the operator's
    address is allowed.
    [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
    each stopped app and wait for healthy revisions. Repeat both access
-   checks before testing the data. In the running api and worker,
+   checks and verify the running image tags on both apps before testing
+   the data. In the running api and worker,
    compare just the hostname in `DATABASE_URL_OVERRIDE` with the
    server's FQDN in Azure. Never print the full URL. A manual secret
    edit leaves Terraform and possibly running replicas on the old
@@ -703,7 +717,9 @@ server accepted writes, including test uploads,
 preserve both databases and the files. Reconcile those writes and their
 files before switching back.
 
-1. Verify the original server's ID (`$source`) and FQDN in Azure. Set
+1. Verify the original server's ID (`$source`) and FQDN in Azure. Restore
+   the version pins and settings that match its migration revision.
+   Keep the ingress restriction and `prevent_destroy` in place. Set
    `name` in `recovery_override.tf` to its original name
    (`${source##*/}` in Bash).
 2. Back up the current state. Check each address in `bindings` with
@@ -947,5 +963,6 @@ After activation, both pairs of datasets served, the exported point names
 and coordinates matched, and a new upload passed. The follow-up plan
 showed no changes. After retiring the source, one destroy removed all
 24 managed resources in 23 minutes 53 seconds. The sweep found nothing left.
-The trial covered the switch to the restored server. It did not test the
-operator-only ingress rule or reverting the bindings after a partial import.
+The trial covered same-version recovery on GeoLens 1.37.0 and TiTiler
+2.5.1. It did not test a release rollback, the operator-only ingress
+rule or reverting the bindings after a partial import.

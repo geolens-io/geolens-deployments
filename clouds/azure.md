@@ -19,8 +19,11 @@ provision anything.
 
 A point-in-time restore creates a new endpoint. Stop writes, recover the
 matching blobs and update the database URL for the migration job, api and
-worker. Restart both apps on the new revisions. For Terraform-managed
-stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
+worker. To roll back a release, restore the pre-upgrade data and pin
+the previous GeoLens and TiTiler images before running the migration
+job. The newer job would upgrade the restored database again. Verify
+the schema and restart both apps on the selected images. For
+Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
 to keep later applies on the new endpoint.
 
 Create a Flexible Server on PostgreSQL 15 or newer, naming the database and the

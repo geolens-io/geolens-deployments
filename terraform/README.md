@@ -195,9 +195,15 @@ Run the commands in the same shell. Stop on any failed command.
 
 Use a disposable stack with synthetic data. Save a successful
 [`ingest-smoke.sh`](../.github/ci/ingest-smoke.sh) log and an export before
-you start. Close ingress to writers, drain jobs, pause scheduled work and
-stop the apps. Record the UTC recovery point and the matching object
+you start. Record the running image tags and settings before changing
+the stack. Close ingress to writers, drain jobs, pause scheduled work
+and stop the apps. Record the UTC recovery point and matching object
 versions or snapshots. Database backups do not contain the files.
+
+Keep the GeoLens and TiTiler versions, migration revision and Terraform
+inputs for each backup in a private record. For same-version recovery,
+use a backup from the running release. For a release rollback, pair the
+pre-upgrade database and files with the previous versions and settings.
 
 Freeze other Terraform runs. Check the cloud identity, backend, workspace,
 stack and database against the live resources. Keep the original database,
@@ -217,6 +223,14 @@ directory alone still targets the same remote state.
 
 Follow the [AWS](aws-ecs-fargate/README.md#backups-and-restore) or
 [Azure](azure-container-apps/README.md#backups-and-restore) steps.
+Once the apps stop, pin `geolens_version` and `titiler_version` in the
+recovery copy before planning the cutover. Check the planned images,
+including the migration image, against the selected backup. Rebinding
+triggers migrations on the next apply, so newer recipe defaults could
+upgrade the restored database again. If a newer migration touched
+the rollback target, isolate it and restore a fresh copy from the
+untouched pre-upgrade backup.
+
 `terraform state rm` leaves the original database running. After removing
 the old bindings, run only the imports and plans in the recipe's procedure.
 If an import fails, keep writers paused. Complete the imports or restore the
@@ -227,12 +241,14 @@ with the stack inputs on every subsequent run. An apply without it could
 revert the database name or plan a replacement. Keep `prevent_destroy`
 until you deliberately retire that database.
 
-Before reopening writes, verify the new endpoint, migrations, sign-in,
-`/api/health`, and both original datasets using the saved log as the fourth
-argument to the smoke test. Compare the export, ingest a fresh pair, then
+Before reopening writes, verify the running image tags and database
+migration revision against the selected release. Check the new endpoint,
+sign-in and `/api/health`. Test both original datasets using the saved log as
+the fourth argument to the smoke test. Compare the export, ingest a fresh pair, then
 require `terraform plan -detailed-exitcode` to exit 0. If verification fails
 before new writes, pause the apps again and reverse the imports and endpoint
 change. After new writes, reconcile them and their files before switching back.
+In either case, use the pins and settings that match the original database.
 An older state file alone cannot undo live changes.
 
 To tear down the rehearsal stack, first confirm that the unused database

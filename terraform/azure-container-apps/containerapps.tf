@@ -71,8 +71,8 @@ locals {
       # creates this directory; the worker and migrate job crash on it.
       PROMETHEUS_MULTIPROC_DIR = "/tmp/prometheus-multiproc"
       },
-      # The image applies the limit whatever the worker count, and the one
-      # process B1ms runs would take the container down when it reached it.
+      # B1ms runs one process. Current images ignore the limit in that
+      # mode, but older entrypoints could stop the only process.
     local.db_clamped ? {} : { UVICORN_MAX_REQUESTS = "10000" })
     worker = {
       GEOLENS_API_RUN_MIGRATIONS = "false"

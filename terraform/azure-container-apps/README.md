@@ -469,10 +469,12 @@ api: presigned uploads are an S3-only path.
 ### Database connections
 
 `B_Standard_B1ms`, the default, allows 50 connections and Azure reserves 15,
-leaving 35. On B1ms the recipe runs one api process (`UVICORN_WORKERS=1`,
-without `UVICORN_MAX_REQUESTS`, which would stop the only process) and sets,
-for the api, `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0` and `TILE_POOL_MIN_SIZE`
-and `TILE_POOL_MAX_SIZE` of 1, and for the worker
+leaving 35. On B1ms the recipe runs one api process
+(`UVICORN_WORKERS=1`) and leaves `UVICORN_MAX_REQUESTS` unset. The 1.35 and
+1.37 images apply a request limit only with multiple processes. Older
+images could stop the only process, so the plan still rejects that setting
+on B1ms. The api gets `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0` and a tile
+pool with `TILE_POOL_MIN_SIZE=1` and `TILE_POOL_MAX_SIZE=1`. The worker gets
 `DB_POOL_SIZE=worker_concurrency` and `DB_MAX_OVERFLOW=0`. `extra_env`
 overrides the pool settings. Per process the worst case is
 `DB_POOL_SIZE + DB_MAX_OVERFLOW + 3` for the job queue connector, plus one

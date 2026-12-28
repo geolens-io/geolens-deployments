@@ -2,30 +2,32 @@
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* The longest Service suffix is -frontend. Truncating a name on upgrade
+     could silently move references to another Service or claim. */}}
 {{- define "geolens.fullname" -}}
-{{- if .Values.fullnameOverride -}}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- $name := default .Chart.Name .Values.nameOverride -}}
-{{- if contains $name .Release.Name -}}
-{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- $name := default .Chart.Name .Values.nameOverride | toString -}}
+{{- $base := .Release.Name -}}
+{{- if not (contains $name $base) -}}
+{{- $base = printf "%s-%s" $base $name -}}
 {{- end -}}
+{{- $base = default $base .Values.fullnameOverride | toString | trimSuffix "-" -}}
+{{- if or (gt (len $base) 54) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $base)) -}}
+{{- fail "the frontend Service needs a valid name: set fullnameOverride to at most 54 lowercase letters, digits or hyphens, starting with a letter and ending with a letter or digit" -}}
 {{- end -}}
+{{- $base -}}
 {{- end -}}
 
 {{- define "geolens.labels" -}}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
-app.kubernetes.io/name: {{ include "geolens.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/name: {{ include "geolens.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "geolens.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "geolens.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/name: {{ include "geolens.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
 
 {{- define "geolens.secretName" -}}
@@ -59,6 +61,13 @@ http://{{ include "geolens.fullname" . }}-api.{{ .Release.Namespace }}.svc.{{ .V
      is on, else a per-pod emptyDir, which only the s3 backend tolerates because
      it alone hands uploads to the worker through the bucket. See values.yaml. */}}
 {{- define "geolens.stagingVolume" -}}
+{{- $names := dict "staging" true -}}
+{{- range .Values.extraVolumes -}}
+{{- if hasKey $names .name -}}
+{{- fail (printf "extraVolumes duplicates volume %q on the api and worker, rename that volume" .name) -}}
+{{- end -}}
+{{- $_ := set $names .name true -}}
+{{- end -}}
 - name: staging
 {{- if .Values.staging.persistence.enabled }}
   persistentVolumeClaim:

@@ -406,6 +406,15 @@ jobs:
           [ "$(grep -c 'apiVersion: autoscaling/v2$' <<<"$opt")" -eq 2 ] || die "the HPAs are not autoscaling/v2"
           old=$(render --kube-version 1.22.0 --set api.autoscaling.enabled=true)
           grep -q 'apiVersion: autoscaling/v2beta2$' <<<"$old" || die "Kubernetes 1.22 did not get autoscaling/v2beta2"
+          for c in api frontend titiler; do
+            render --set "$c.autoscaling.enabled=true" --set "$c.autoscaling.minReplicas=6" >/dev/null
+            for bad in minReplicas=7 minReplicas=0 maxReplicas=1 maxReplicas=3.5 maxReplicas=2147483648 minReplicas=99999999999999999999; do
+              if err=$(render --set "$c.autoscaling.enabled=true" --set "$c.autoscaling.$bad" 2>&1); then
+                die "$c accepted $bad"
+              fi
+              grep -q "$c.autoscaling needs positive" <<<"$err" || die "unexpected error for $c $bad"
+            done
+          done
           keda=$(render --set worker.autoscaling.enabled=true)
           ! grep -q 'replicas:' <<<"$(doc geolens-worker <<<"$keda")" || die "the worker keeps spec.replicas under an external autoscaler"
           ! grep -q 'kind: HorizontalPodAutoscaler' <<<"$keda" || die "worker.autoscaling rendered an HPA"
@@ -470,6 +479,23 @@ jobs:
           fi
           echo "placement renders per component; the migrate hook takes only the api's node placement"
 
+      - name: Guard - release names fit Services and instance labels stay strings
+        run: |
+          render() { helm template "$1" helm/geolens --set secrets.existingSecret=geolens-secrets "${@:2}"; }
+          boundary=$(printf '%046d' 0 | tr 0 x)
+          good=$(render "$boundary")
+          grep -q "name: $boundary-geolens-frontend$" <<<"$good"
+          for release in "${boundary}x" 123 dotted.name; do
+            if err=$(render "$release" 2>&1); then
+              echo "invalid Service name for release $release" >&2
+              exit 1
+            fi
+            grep -q 'fullnameOverride' <<<"$err"
+          done
+          numeric=$(render 123 --set fullnameOverride=geo)
+          grep -q 'app.kubernetes.io/instance: "123"$' <<<"$numeric"
+          grep -q 'name: geo-frontend$' <<<"$numeric"
+
       - name: Guard - operator volumes never collide with the backend scratch volumes
         # An extraVolumes entry named like a chart volume,
         # or a component mount at /tmp or /home/appuser, must not duplicate a
@@ -490,6 +516,13 @@ jobs:
           }
           render() { helm template geolens helm/geolens --set secrets.existingSecret=geolens-secrets "$@"; }
           render | check defaults
+          for name in staging scratch; do
+            if err=$(render --set 'extraVolumes[0].name=scratch' --set "extraVolumes[1].name=$name" 2>&1); then
+              echo "a second $name volume rendered" >&2
+              exit 1
+            fi
+            grep -Fq "extraVolumes duplicates volume \"$name\"" <<<"$err"
+          done
           render --set-json 'extraVolumes=[{"name":"tmp","emptyDir":{}},{"name":"home","emptyDir":{}}]' \
             --set-json 'api.extraVolumeMounts=[{"name":"tmp","mountPath":"/tmp"}]' \
             --set-json 'worker.extraVolumeMounts=[{"name":"home","mountPath":"/home/appuser"}]' \
@@ -586,6 +619,7 @@ jobs:
           rendered=$(helm template geolens helm/geolens \
             --set secrets.existingSecret=geolens-secrets \
             --set storage.backend=s3 --set storage.s3Bucket=geolens \
+            --set titiler.mallocArenaMax=2 \
             --set-json 'titiler.extraEnv=[{"name":"GDAL_VRT_ENABLE_RAWRASTERBAND","value":"YES"},{"name":"MALLOC_ARENA_MAX","value":"4"}]' \
             --set-json 'frontend.extraEnv=[{"name":"API_BASE_URL","value":"https://geo.example.com"}]' \
             --set-json 'api.extraEnv=[{"name":"GEOLENS_API_RUN_MIGRATIONS","value":"true"},{"name":"DATABASE_SSL_CA_CERT","value":"/etc/ssl/db/ca.pem"},{"name":"FORWARDED_ALLOW_IPS","value":"10.42.0.0/16"}]' \
@@ -626,6 +660,8 @@ jobs:
             echo "extraEnv override did not take effect: GDAL_VRT_ENABLE_RAWRASTERBAND='$got', expected 'YES'" >&2
             exit 1
           fi
+          arena=$(awk '/name: MALLOC_ARENA_MAX$/ {getline; print $2}' <<<"$rendered")
+          [ "$arena" = '"4"' ] || { echo "expected one arena override of 4, got $arena" >&2; exit 1; }
           echo "extraEnv overrides render uniquely and win"
 
       - name: Guard - api probes match the image's health endpoints

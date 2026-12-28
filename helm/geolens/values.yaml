@@ -1,4 +1,6 @@
 nameOverride: ""
+# Use a short, stable name when the release and chart names together leave
+# fewer than nine characters for the frontend Service's -frontend suffix.
 fullnameOverride: ""
 
 imagePullSecrets: []
@@ -76,9 +78,9 @@ api:
     minReplicas: 2
     maxReplicas: 6
     targetCPUUtilizationPercentage: 70
-  # Seconds between SIGTERM and SIGKILL. It must exceed preStopSleepSeconds plus
-  # uvicorn's drain, UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN (image default 30); if you
-  # raise that timeout, raise this above it.
+  # Kubernetes counts the preStop sleep against this deadline. Leave more than
+  # preStopSleepSeconds plus UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN (default 30).
+  # See the README for the shutdown limitation in GeoLens 1.37.0.
   terminationGracePeriodSeconds: 60
   # preStop sleep before SIGTERM, so the Service and ingress stop sending
   # requests to a pod that is about to drain. 0 disables it.
@@ -131,10 +133,8 @@ worker:
     requests: {cpu: 200m, memory: 512Mi}
     limits: {memory: 4Gi}
   priorityClassName: ""
-  # Seconds between SIGTERM and SIGKILL. Keep it above WORKER_SHUTDOWN_TIMEOUT
-  # (default 30), the window the worker gives running jobs to finish, so it can
-  # release them before it is killed. Compose uses the same 35s. Raise both
-  # together.
+  # Leave time beyond WORKER_SHUTDOWN_TIMEOUT (default 30) to release jobs.
+  # On 1.37.0, drain the queue before replacing the worker. See the README.
   terminationGracePeriodSeconds: 35
   extraEnv: []
   extraVolumeMounts: []

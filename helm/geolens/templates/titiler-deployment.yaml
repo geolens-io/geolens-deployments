@@ -134,8 +134,7 @@ spec:
             - name: GDAL_HTTP_MERGE_CONSECUTIVE_RANGES
               value: "YES"
             {{- end }}
-            # No glibc arena cap by default, as in compose: on TiTiler 2.4.1 the cap made
-            # a worker's memory grow faster under tile load. titiler.mallocArenaMax sets one.
+            # On TiTiler 2.4.1 the glibc arena cap increased memory growth under tile load.
             {{- if and .Values.titiler.mallocArenaMax (not (has "MALLOC_ARENA_MAX" $extraNames)) }}
             - name: MALLOC_ARENA_MAX
               value: {{ .Values.titiler.mallocArenaMax | quote }}

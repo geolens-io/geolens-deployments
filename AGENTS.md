@@ -32,7 +32,8 @@ bash .github/ci/test-prepare-upgrade.sh
 bash .github/ci/test-ingest-smoke.sh
 terraform fmt -check -recursive terraform
 for dir in terraform/*/; do
-  terraform -chdir="$dir" init -backend=false && terraform -chdir="$dir" validate
+  terraform -chdir="$dir" init -backend=false && terraform -chdir="$dir" validate &&
+    terraform -chdir="$dir" test -test-directory=plan-tests
 done
 bash terraform/aws-ecs-fargate/test-production-profile.sh
 bash terraform/azure-container-apps/test-validations.sh
@@ -49,7 +50,7 @@ bash terraform/azure-container-apps/test-validations.sh
 - `main` requires five checks by name: `lint-and-template (helm 3)`, `lint-and-template (helm 4)`, `kind install test (helm 3)`, `kind install test (helm 4)` and `terraform validate`. Bumping a pinned Helm version keeps the names. Renaming a job or adding a Helm major changes them, so update the branch protection rule in the same change. A new check goes into one of these jobs, or it never gates a merge.
 - `lint-and-template` renders three configurations and runs guards that each pin a bug rendering alone would not catch. Add a guard for anything a render can pass while a real cluster fails.
 - `kind install test` installs at the chart's default tags into a namespace enforcing Pod Security `restricted`, with NetworkPolicies on and a shared staging claim. It ingests through the edge, checks that only the frontend answers pods outside the release, re-runs the migrate hook with `--reuse-values`, and upgrades a separate install from the latest published chart with `--reset-then-reuse-values`. It runs Calico because kindnet's policy engine breaks DNS for policy-selected pods.
-- `terraform validate` checks that every chart upgrade note reaches the recipes and cloud guides, tests the sweep scripts against stub CLIs, then runs `fmt`, `init -backend=false` and `validate` in every recipe and both recipe test scripts. It never touches a cloud account.
+- `terraform validate` checks that every chart upgrade note reaches the recipes and cloud guides, tests the sweep scripts against stub CLIs, then runs `fmt`, `init -backend=false`, `validate` and `test` in every recipe and both recipe test scripts. Run the mock plan tests with the current Terraform CLI. Keep them in `plan-tests` because Terraform 1.9 parses the default `tests` directory during validation and cannot read `override_during = plan`. It never touches a cloud account.
 - `release-charts.yml` publishes after `chart-ci` passes on a push to `main`, or on a manual dispatch from `main` once `chart-ci` has passed for that commit: a GitHub Release, the `gh-pages` index, and a cosign-signed OCI package in GHCR. It never republishes an existing version, and a rerun or the next green push finishes a release that stopped before signing, so never package or push a chart by hand.
 - `version-drift.yml` runs Mondays at 06:17 UTC and fails while `appVersion`, a `ghcr.io/geolens-io/*` tag in `values.yaml` or a recipe's `geolens_version` default differs from the latest GeoLens release.
 

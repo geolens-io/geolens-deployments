@@ -14,6 +14,12 @@ resource "random_password" "db" {
   special = false
 }
 
+resource "random_password" "runtime" {
+  count   = var.separate_runtime_role ? 1 : 0
+  length  = 32
+  special = false
+}
+
 resource "random_password" "jwt" {
   length  = 64
   special = false
@@ -30,9 +36,6 @@ resource "random_password" "admin" {
   min_numeric = 1
 }
 
-# ponytail: the RDS master user is both the migration and application login.
-# Keep this stack on one dedicated instance per organization; the current
-# recipe does not run GeoLens' canonical managed-Postgres role reconciler.
 resource "aws_db_subnet_group" "this" {
   name_prefix = "${var.name}-"
   subnet_ids  = aws_subnet.private[*].id
@@ -228,8 +231,8 @@ resource "random_bytes" "secret_encryption_key" {
   length = 32
 }
 
-# One secret holds every credential the tasks need. ECS pulls individual keys
-# out of the JSON with the `arn:key::` valueFrom suffix. name_prefix matters:
+# The original secret stays with the migrator. A new version alone would
+# still let a runtime execution role read the master DSN from old versions.
 # Secrets Manager keeps deleted names reserved for a recovery window, so a
 # fixed name blocks a re-apply after a destroy.
 resource "aws_secretsmanager_secret" "app" {
@@ -240,15 +243,37 @@ resource "aws_secretsmanager_secret" "app" {
   recovery_window_in_days = 7
 }
 
-resource "aws_secretsmanager_secret_version" "app" {
-  secret_id = aws_secretsmanager_secret.app.id
-
-  secret_string = jsonencode({
-    DATABASE_URL_OVERRIDE  = local.database_url
+locals {
+  shared_credentials = {
     JWT_SECRET_KEY         = random_password.jwt.result
     GEOLENS_ADMIN_USERNAME = var.admin_username
     GEOLENS_ADMIN_PASSWORD = var.admin_password != "" ? var.admin_password : random_password.admin.result
     # A Fernet key: url-safe base64 of the 32 bytes.
     SECRET_ENCRYPTION_KEY = replace(replace(random_bytes.secret_encryption_key.base64, "+", "-"), "/", "_")
-  })
+  }
+
+  runtime_secret_arn = var.separate_runtime_role ? aws_secretsmanager_secret.runtime[0].arn : aws_secretsmanager_secret.app.arn
+}
+
+resource "aws_secretsmanager_secret_version" "app" {
+  secret_id = aws_secretsmanager_secret.app.id
+  secret_string = jsonencode(merge(local.shared_credentials, {
+    DATABASE_URL_OVERRIDE = local.database_url
+  }, var.separate_runtime_role ? { PGPASSWORD = random_password.db.result } : {}))
+}
+
+resource "aws_secretsmanager_secret" "runtime" {
+  count                   = var.separate_runtime_role ? 1 : 0
+  name_prefix             = "${var.name}/runtime-"
+  description             = "GeoLens runtime credentials"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "runtime" {
+  count     = var.separate_runtime_role ? 1 : 0
+  secret_id = aws_secretsmanager_secret.runtime[0].id
+  secret_string = jsonencode(merge(local.shared_credentials, {
+    DATABASE_URL_OVERRIDE = "postgresql+asyncpg://geolens_app:${random_password.runtime[0].result}@${aws_db_instance.this.address}:5432/geolens"
+    POSTGRES_PASSWORD     = random_password.runtime[0].result
+  }))
 }

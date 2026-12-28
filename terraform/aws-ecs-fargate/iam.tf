@@ -53,12 +53,52 @@ resource "aws_iam_role_policy" "execution_secrets" {
     Statement = concat([{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = concat([aws_secretsmanager_secret.app.arn], local.extra_secret_arns)
-      }], length(data.aws_kms_key.extra) == 0 ? [] : [{
+      Resource = concat([aws_secretsmanager_secret.app.arn], aws_secretsmanager_secret.runtime[*].arn, local.extra_secret_arns)
+    }], local.extra_decrypt)
+  })
+}
+
+locals {
+  extra_decrypt = length(data.aws_kms_key.extra) == 0 ? [] : [{
+    Effect   = "Allow"
+    Action   = ["kms:Decrypt"]
+    Resource = [for k in data.aws_kms_key.extra : k.arn]
+  }]
+
+  runtime_execution_arn = var.separate_runtime_role ? aws_iam_role.runtime_execution[0].arn : aws_iam_role.execution.arn
+}
+
+resource "aws_iam_role" "runtime_execution" {
+  count              = var.separate_runtime_role ? 1 : 0
+  name_prefix        = "${var.name}-exec-"
+  assume_role_policy = data.aws_iam_policy_document.assume_ecs_tasks.json
+}
+
+resource "aws_iam_role_policy_attachment" "runtime_execution" {
+  count      = var.separate_runtime_role ? 1 : 0
+  role       = aws_iam_role.runtime_execution[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "runtime_execution_secrets" {
+  count       = var.separate_runtime_role ? 1 : 0
+  name_prefix = "secrets-"
+  role        = aws_iam_role.runtime_execution[0].id
+
+  lifecycle {
+    precondition {
+      condition     = !contains(local.extra_secret_arns, aws_secretsmanager_secret.app.arn)
+      error_message = "The runtime role cannot read the migration secret."
+    }
+  }
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([{
       Effect   = "Allow"
-      Action   = ["kms:Decrypt"]
-      Resource = [for k in data.aws_kms_key.extra : k.arn]
-    }])
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = concat([local.runtime_secret_arn], local.extra_secret_arns)
+    }], local.extra_decrypt)
   })
 }
 

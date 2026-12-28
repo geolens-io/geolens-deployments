@@ -176,10 +176,10 @@ for group in $out; do
   case $group in "/ecs/$name-app" | "/ecs/$name-worker" | "/ecs/$name-migrate") candidate aws_cloudwatch_log_group "$group" "log group" "$group" ;; esac
 done
 
-out=$(aws secretsmanager list-secrets --include-planned-deletion --filters "Key=name,Values=$name/app-" \
+out=$(aws secretsmanager list-secrets --include-planned-deletion --filters "Key=name,Values=$name/" \
   --query 'SecretList[].[Name,DeletedDate]' --output text)
 while read -r secret deleted; do
-  [[ $secret =~ ^${name}/app-[0-9a-f]+$ ]] || continue
+  [[ $secret =~ ^${name}/(app|runtime)-[0-9a-f]+$ ]] || continue
   if [ "$deleted" = None ]; then
     candidate aws_secretsmanager_secret "$secret" "secret" "$secret"
   else

@@ -4,10 +4,12 @@
 {{- $values := get $.Values $component }}
 {{- $as := $values.autoscaling | default dict }}
 {{- if and $as.enabled (or (ne $component "titiler") $.Values.titiler.enabled) }}
-{{- $min := dig "minReplicas" 2 $as }}
-{{- $max := dig "maxReplicas" 6 $as }}
+{{- /* JSON keeps int32 values in decimal even when Helm reads them as floats.
+       Strip the quotes on digit strings before checking the same bounds. */}}
+{{- $min := dig "minReplicas" 2 $as | toJson | trimAll `"` }}
+{{- $max := dig "maxReplicas" 6 $as | toJson | trimAll `"` }}
 {{- $positive := "^[1-9][0-9]{0,9}$" }}
-{{- if or (not (regexMatch $positive (toString $min))) (not (regexMatch $positive (toString $max))) (gt (int64 $min) (int64 $max)) (gt (int64 $max) 2147483647) }}
+{{- if or (not (regexMatch $positive $min)) (not (regexMatch $positive $max)) (gt (int64 $min) (int64 $max)) (gt (int64 $max) 2147483647) }}
 {{- fail (printf "%s.autoscaling needs positive integer bounds with minReplicas <= maxReplicas <= 2147483647" $component) }}
 {{- end }}
 {{- if not (dig "requests" "cpu" "" ($values.resources | default dict)) }}

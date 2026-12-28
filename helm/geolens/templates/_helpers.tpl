@@ -11,8 +11,17 @@
 {{- $base = printf "%s-%s" $base $name -}}
 {{- end -}}
 {{- $base = default $base .Values.fullnameOverride | toString | trimSuffix "-" -}}
-{{- if or (gt (len $base) 54) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $base)) -}}
-{{- fail "the frontend Service needs a valid name: set fullnameOverride to at most 54 lowercase letters, digits or hyphens, starting with a letter and ending with a letter or digit" -}}
+{{- $frontend := printf "%s-frontend" $base -}}
+{{- if or (gt (len $frontend) 63) (not (regexMatch "^[a-z0-9][-a-z0-9]*[a-z0-9]$" $frontend)) -}}
+{{- fail "the frontend Service needs a valid name: set fullnameOverride to at most 54 lowercase letters, digits or hyphens, starting with a letter" -}}
+{{- end -}}
+{{- /* Clusters with relaxed Service names may already have a digit-prefixed release. */ -}}
+{{- if and (not .Release.IsUpgrade) (regexMatch "^[0-9]" $frontend) -}}
+{{- fail "the frontend Service must start with a letter on install: set fullnameOverride to a name beginning with a letter" -}}
+{{- end -}}
+{{- $sa := .Values.serviceAccount | default dict -}}
+{{- if and (hasSuffix "-" $base) (or .Values.ingress.enabled (and $sa.create (not $sa.name))) -}}
+{{- fail "the Ingress or generated ServiceAccount name cannot end in a hyphen: set fullnameOverride to a name ending with a letter or digit" -}}
 {{- end -}}
 {{- $base -}}
 {{- end -}}

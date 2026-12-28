@@ -415,6 +415,20 @@ jobs:
               grep -q "$c.autoscaling needs positive" <<<"$err" || die "unexpected error for $c $bad"
             done
           done
+          # A values file can give Helm floats even for whole numbers.
+          hpa_bounds() {
+            render -f - <<<"api: {autoscaling: {enabled: true, minReplicas: $1, maxReplicas: $2}}"
+          }
+          bounds=$(hpa_bounds 1000000 2147483647)
+          grep -q '^  minReplicas: 1000000$' <<<"$bounds" || die "lost the large HPA minimum"
+          grep -q '^  maxReplicas: 2147483647$' <<<"$bounds" || die "lost the int32 HPA maximum"
+          hpa_bounds '"1"' '"2147483647"' >/dev/null
+          for bad in 3.5 2147483648 true '"3.5"'; do
+            if err=$(hpa_bounds 1 "$bad" 2>&1); then
+              die "accepted maxReplicas: $bad from a values file"
+            fi
+            grep -q 'api.autoscaling needs positive' <<<"$err" || die "unexpected error for maxReplicas: $bad"
+          done
           keda=$(render --set worker.autoscaling.enabled=true)
           ! grep -q 'replicas:' <<<"$(doc geolens-worker <<<"$keda")" || die "the worker keeps spec.replicas under an external autoscaler"
           ! grep -q 'kind: HorizontalPodAutoscaler' <<<"$keda" || die "worker.autoscaling rendered an HPA"
@@ -485,16 +499,38 @@ jobs:
           boundary=$(printf '%046d' 0 | tr 0 x)
           good=$(render "$boundary")
           grep -q "name: $boundary-geolens-frontend$" <<<"$good"
-          for release in "${boundary}x" 123 dotted.name; do
-            if err=$(render "$release" 2>&1); then
-              echo "invalid Service name for release $release" >&2
+          reject_name() {
+            if err=$(render "$@" 2>&1); then
+              echo "invalid resource name rendered for $*" >&2
               exit 1
             fi
             grep -q 'fullnameOverride' <<<"$err"
+          }
+          reject_name 123
+          reject_name 123demo
+          for release in "${boundary}x" dotted.name; do
+            reject_name "$release"
+            reject_name "$release" --is-upgrade
           done
           numeric=$(render 123 --set fullnameOverride=geo)
           grep -q 'app.kubernetes.io/instance: "123"$' <<<"$numeric"
           grep -q 'name: geo-frontend$' <<<"$numeric"
+
+          check_upgrade() {
+            local base=$1 rendered
+            shift
+            rendered=$(render "$@" --is-upgrade --set staging.persistence.enabled=true)
+            grep -A2 '^kind: Service$' <<<"$rendered" | grep -Fx "  name: $base-frontend"
+            grep -A2 '^kind: PersistentVolumeClaim$' <<<"$rendered" | grep -Fx "  name: $base-staging"
+            test "$(grep -c "claimName: $base-staging$" <<<"$rendered")" -eq 3
+          }
+          check_upgrade geo- geolens --set fullnameOverride=geo--
+          check_upgrade 123demo-geolens 123demo
+          check_upgrade geo- geolens --set fullnameOverride=geo--,serviceAccount.create=true,serviceAccount.name=custom
+          reject_name geolens --is-upgrade --set fullnameOverride=geo--,ingress.enabled=true
+          reject_name geolens --is-upgrade --set fullnameOverride=geo--,serviceAccount.create=true
+          ingress=$(render geolens --set ingress.enabled=true --set-string fullnameOverride=true --show-only templates/ingress.yaml)
+          grep -Fxq '  name: "true"' <<<"$ingress"
 
       - name: Guard - operator volumes never collide with the backend scratch volumes
         # An extraVolumes entry named like a chart volume,

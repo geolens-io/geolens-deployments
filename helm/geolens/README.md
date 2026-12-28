@@ -88,18 +88,25 @@ to `4 8k`, so set it to `4 16k`.
 
 ## Required values
 
-Choose storage before installing. This example assumes an existing
-`ReadWriteMany` claim called `geolens-staging` in the release namespace,
+This example is for a **new installation**. It assumes an existing
+`ReadWriteMany` claim called `shared-staging` in the release namespace,
 writable by the api, worker and TiTiler. Without it the worker cannot read
 a local upload from another pod. If you use S3, configure the bucket and
 credentials [instead of the claim](#storage-and-the-shared-staging-volume).
 The two api replicas and the worker also need the same Redis or Valkey URL
 for shared caches and token-protected imports.
 
-The base name must leave room for the `-frontend` Service suffix. If the
-release name starts with a digit, contains a dot or makes the base longer
-than 54 characters, set `fullnameOverride` to a short DNS label beginning
-with a letter. Keep the name stable on upgrade.
+For a new release, choose a name that starts with a letter and contains
+only lowercase letters, digits and hyphens. The base name must leave
+room for the `-frontend` Service suffix. If it exceeds 54 characters,
+set `fullnameOverride` to a short DNS label before installing.
+
+On upgrade, keep the release name, name overrides and claim ownership
+unchanged. Helm upgrades preserve digit-prefixed Service names on clusters
+that already accept them. If the chart created your claim, keep
+`staging.persistence.existingClaim` empty. Setting it to the generated
+claim name removes the claim from the manifest and Helm can delete it.
+Back up the data before changing storage.
 
 The backend refuses to boot without admin credentials, a JWT secret, and a
 database URL. Keep them off the Helm command line. Arguments show up in shell
@@ -121,10 +128,10 @@ REDIS_URL=redis://<shared-cache-host>:6379/0
 EOF
 kubectl create secret generic geolens-secrets --from-env-file=/secure/path/geolens.env
 
-helm upgrade --install geolens helm/geolens \
+helm install geolens helm/geolens \
   --set secrets.existingSecret=geolens-secrets \
   --set staging.persistence.enabled=true \
-  --set staging.persistence.existingClaim=geolens-staging \
+  --set staging.persistence.existingClaim=shared-staging \
   --set api.publicAppUrl=https://maps.example.com \
   --set api.publicApiUrl=https://maps.example.com/api \
   --set ingress.enabled=true --set ingress.host=maps.example.com

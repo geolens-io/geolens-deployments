@@ -6,7 +6,10 @@ locals {
   # The backend reads DATABASE_URL_OVERRIDE verbatim, so anything that needs
   # percent-encoding in the password breaks the DSN. Generating without special
   # characters avoids the encoding step entirely.
-  database_url = "postgresql+asyncpg://geolens:${random_password.db.result}@${azurerm_postgresql_flexible_server.this.fqdn}:5432/geolens"
+  database_endpoint = "${azurerm_postgresql_flexible_server.this.fqdn}:5432/geolens"
+  migration_url     = "postgresql+asyncpg://geolens:${random_password.db.result}@${local.database_endpoint}"
+  runtime_user      = "geolens_app"
+  runtime_url       = var.separate_runtime_role ? "postgresql+asyncpg://${local.runtime_user}:${random_password.runtime[0].result}@${local.database_endpoint}" : local.migration_url
 
   # Access keys are base64, and a / in one reads as the start of a URL path,
   # so the key is percent-encoded before it goes in as the password.
@@ -17,15 +20,14 @@ locals {
     azurerm_managed_redis.this[0].default_database[0].port,
   ) : ""
 
-  # Every credential the containers get, env name to value. Each becomes a
-  # Container Apps secret named after it (DATABASE_URL_OVERRIDE is
-  # database-url-override) and reaches the containers by reference.
+  # Containers reference a secret named after each environment variable
+  # (DATABASE_URL_OVERRIDE becomes database-url-override).
   # ponytail: Container Apps secrets and Terraform state, not Key Vault. Key
   # Vault references are the upgrade when rotation or auditing has to happen
   # outside Terraform.
   app_secrets = merge(
     {
-      DATABASE_URL_OVERRIDE     = local.database_url
+      DATABASE_URL_OVERRIDE     = local.runtime_url
       JWT_SECRET_KEY            = random_password.jwt.result
       GEOLENS_ADMIN_USERNAME    = var.admin_username
       GEOLENS_ADMIN_PASSWORD    = var.admin_password != "" ? var.admin_password : random_password.admin.result
@@ -33,7 +35,18 @@ locals {
       AZURE_STORAGE_ACCOUNT_KEY = azurerm_storage_account.this.primary_access_key
     },
     var.cache_enabled ? { REDIS_URL = local.redis_url } : {},
+    # GeoLens verifies the runtime password against the URL at startup.
+    var.separate_runtime_role ? { POSTGRES_PASSWORD = random_password.runtime[0].result } : {},
     var.extra_secrets,
+  )
+
+  job_secrets = merge(
+    local.app_secrets,
+    { DATABASE_URL_OVERRIDE = local.migration_url },
+    var.separate_runtime_role ? {
+      POSTGRES_PASSWORD           = random_password.db.result
+      GEOLENS_RUNTIME_DB_PASSWORD = random_password.runtime[0].result
+    } : {},
   )
 }
 
@@ -51,6 +64,12 @@ resource "random_password" "db" {
   min_upper   = 1
   min_lower   = 1
   min_numeric = 1
+}
+
+resource "random_password" "runtime" {
+  count   = var.separate_runtime_role ? 1 : 0
+  length  = 48
+  special = false
 }
 
 resource "random_password" "jwt" {
@@ -76,8 +95,8 @@ resource "random_bytes" "secret_encryption_key" {
   length = 32
 }
 
-# ponytail: the administrator login is both the migration and application
-# login, as on AWS. Split them when the database is shared.
+# ponytail: the apps use the administrator until separate_runtime_role is
+# enabled in a maintenance window to transfer ownership of existing data.
 # ponytail: no standby unless db_high_availability is set, so a zone outage or
 # maintenance takes the database offline. High availability needs a General
 # Purpose SKU and doubles compute.
@@ -119,7 +138,7 @@ resource "azurerm_postgresql_flexible_server" "this" {
 
 # Flexible Server refuses CREATE EXTENSION for anything missing from this
 # list, whatever the role's privileges, and the error reads like a
-# permissions problem. The bootstrap in migrate.py needs all four.
+# permissions problem. Both bootstrap paths need all four.
 resource "azurerm_postgresql_flexible_server_configuration" "extensions" {
   name      = "azure.extensions"
   server_id = azurerm_postgresql_flexible_server.this.id

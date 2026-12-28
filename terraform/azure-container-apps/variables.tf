@@ -24,9 +24,24 @@ variable "location" {
 }
 
 variable "geolens_version" {
-  description = "GeoLens release tag for the api, worker and frontend images."
+  description = "GeoLens release tag for the api, worker, frontend and optional backup image."
   type        = string
   default     = "1.37.0"
+}
+
+variable "separate_runtime_role" {
+  description = "Give the single-tenant api and worker a dedicated PostgreSQL login. Stop both apps before enabling this on an existing stack."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition = !var.separate_runtime_role || (
+      can(regex("^[1-9][0-9]*[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$", var.geolens_version)) &&
+      (!startswith(var.geolens_version, "1.") || try(tonumber(split(".", var.geolens_version)[1]), 0) >= 37)
+    )
+    error_message = "separate_runtime_role requires a stable GeoLens release of 1.37.0 or later. Use the image tag without a v prefix."
+  }
 }
 
 variable "titiler_version" {
@@ -273,15 +288,20 @@ locals {
   # api-only metrics directory (the worker and migrate job crash on it), the
   # shutdown window the worker's grace period is sized for, values the frontend
   # edge shares, which come from their variables, the storage and port titiler
-  # is wired to, and the database TLS mode and role settings, which the app
-  # holds to the one login the migrate job's provisioner borrow is written for.
-  reserved_env = [
-    "AZURE_STORAGE_ACCOUNT_KEY", "DATABASE_URL_OVERRIDE", "GEOLENS_ADMIN_PASSWORD", "GEOLENS_ADMIN_USERNAME", "JWT_SECRET_KEY", "REDIS_URL", "SECRET_ENCRYPTION_KEY",
-    "GEOLENS_API_RUN_MIGRATIONS", "GEOLENS_BOOTSTRAP_B64", "SECRETS_REVISION", "UPLOAD_STAGING_DIR",
-    "PROMETHEUS_MULTIPROC_DIR", "PUBLIC_API_URL", "PUBLIC_APP_URL", "UPLOAD_MAX_SIZE_MB", "WORKER_CONCURRENCY", "WORKER_SHUTDOWN_TIMEOUT",
-    "AZURE_STORAGE_ACCOUNT_URL", "AZURE_STORAGE_CONNECTION_STRING", "STORAGE_PROVIDER", "TITILER_BASE_URL", "REMOTE_RASTER_RELAY_BASE_URL",
-    "DATABASE_SSL_MODE", "GEOLENS_MIGRATION_DB_ROLE", "GEOLENS_RUNTIME_DB_ROLE",
-  ]
+  # is wired to, and the database settings that keep each login in its container.
+  reserved_env = concat(
+    [
+      "AZURE_STORAGE_ACCOUNT_KEY", "DATABASE_URL_OVERRIDE", "GEOLENS_ADMIN_PASSWORD", "GEOLENS_ADMIN_USERNAME", "JWT_SECRET_KEY", "REDIS_URL", "SECRET_ENCRYPTION_KEY",
+      "GEOLENS_API_RUN_MIGRATIONS", "GEOLENS_BOOTSTRAP_B64", "SECRETS_REVISION", "UPLOAD_STAGING_DIR",
+      "PROMETHEUS_MULTIPROC_DIR", "PUBLIC_API_URL", "PUBLIC_APP_URL", "UPLOAD_MAX_SIZE_MB", "WORKER_CONCURRENCY", "WORKER_SHUTDOWN_TIMEOUT",
+      "AZURE_STORAGE_ACCOUNT_URL", "AZURE_STORAGE_CONNECTION_STRING", "STORAGE_PROVIDER", "TITILER_BASE_URL", "REMOTE_RASTER_RELAY_BASE_URL",
+      "DATABASE_SSL_MODE", "GEOLENS_MIGRATION_DB_ROLE", "GEOLENS_RUNTIME_DB_ROLE",
+    ],
+    var.separate_runtime_role ? [
+      "POSTGRES_USER", "POSTGRES_PASSWORD", "PGPASSWORD", "GEOLENS_RUNTIME_DB_PASSWORD",
+      "GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING", "GEOLENS_TENANCY_MODE", "MIGRATION_DATABASE_URL_OVERRIDE", "TILE_DATABASE_URL_OVERRIDE",
+    ] : []
+  )
 }
 
 variable "extra_env" {
@@ -290,7 +310,7 @@ variable "extra_env" {
   default     = {}
 
   validation {
-    condition     = length(setintersection(toset(keys(var.extra_env)), toset(local.reserved_env))) == 0
+    condition     = alltrue([for k in keys(var.extra_env) : !contains(local.reserved_env, upper(k))])
     error_message = "extra_env cannot set any of ${join(", ", local.reserved_env)}. Use public_app_url, upload_max_size_mb, worker_concurrency or the admin variables for those settings."
   }
 

@@ -26,6 +26,8 @@ titiler_version = "2.5.1"
 # worker_concurrency = 1       # on B_Standard_B1ms, 1 only
 # api_cpu            = 1       # vCPU; memory is twice this in GiB
 # worker_cpu         = 1
+# Stop both apps before switching an existing stack. See "Separate database logins".
+# separate_runtime_role = true
 # db_sku_name        = "B_Standard_B1ms"
 # db_storage_mb      = 32768
 # zone_redundancy_enabled = false  # changing it replaces the environment

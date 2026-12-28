@@ -54,7 +54,22 @@ rejected 'a connection string cannot move the api to another account' 'extra_sec
 rejected 'the api cannot lose its titiler sidecar' 'extra_env cannot set' '-var=extra_env={TITILER_BASE_URL="http://titiler:8000"}'
 rejected 'titiler cannot lose the api relay' 'extra_env cannot set' '-var=extra_env={REMOTE_RASTER_RELAY_BASE_URL="http://api:8000"}'
 rejected 'the database TLS mode is pinned' 'extra_env cannot set' '-var=extra_env={DATABASE_SSL_MODE="disable"}'
-rejected 'the migration role stays the one login' 'extra_secrets cannot redefine' '-var=extra_secrets={GEOLENS_MIGRATION_DB_ROLE="other"}'
+rejected 'the migration role stays the administrator' 'extra_secrets cannot redefine' '-var=extra_secrets={GEOLENS_MIGRATION_DB_ROLE="other"}'
+split=-var=separate_runtime_role=true
+accepted 'the first release with the runtime bootstrap' "$split" -var=geolens_version=1.37.0
+accepted 'a later major with the runtime bootstrap' "$split" -var=geolens_version=2.0.0
+accepted 'older images keep the shared login' -var=geolens_version=1.36.0
+accepted 'the default keeps custom tags available' -var=geolens_version=v1.37.0
+for version in 0.99.0 1.36.9 1.37.0-rc1 latest v1.37.0 01.37.0 1.037.0 1.37.00; do
+  rejected "no runtime bootstrap on $version" 'separate_runtime_role requires' "$split" "-var=geolens_version=$version"
+done
+for key in POSTGRES_USER POSTGRES_PASSWORD PGPASSWORD GEOLENS_RUNTIME_DB_PASSWORD \
+    GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING MIGRATION_DATABASE_URL_OVERRIDE \
+    TILE_DATABASE_URL_OVERRIDE GEOLENS_TENANCY_MODE; do
+  rejected "plain $key cannot override the runtime setup" 'extra_env cannot set' "$split" "-var=extra_env={$key=\"multi_tenant\"}"
+  rejected "secret $key cannot override the runtime setup" 'extra_secrets cannot redefine' "$split" "-var=extra_secrets={$key=\"multi_tenant\"}"
+done
+rejected 'mixed-case database settings cannot override the runtime setup' 'extra_env cannot set' "$split" '-var=extra_env={Postgres_User="other"}'
 rejected 'a secret key ending in an underscore' 'extra_secrets keys must be' '-var=extra_secrets={SMTP_PASSWORD_="x"}'
 rejected 'one name cannot be both plain and secret' 'A name cannot be in both' \
   '-var=extra_env={SMTP_PASSWORD="a"}' '-var=extra_secrets={SMTP_PASSWORD="b"}'

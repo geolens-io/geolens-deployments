@@ -103,7 +103,11 @@ set `fullnameOverride` to a short DNS label before installing.
 
 On upgrade, keep the release name, name overrides and claim ownership
 unchanged. Helm upgrades preserve digit-prefixed Service names on clusters
-that already accept them. If the chart created your claim, keep
+that already accept them. To preview such a release, use
+`helm template --is-upgrade`. A tool that always renders in install mode
+will reject the name. Check its upgrade options before changing versions.
+
+If the chart created your claim, keep
 `staging.persistence.existingClaim` empty. Setting it to the generated
 claim name removes the claim from the manifest and Helm can delete it.
 Back up the data before changing storage.

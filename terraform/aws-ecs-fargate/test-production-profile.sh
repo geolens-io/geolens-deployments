@@ -50,6 +50,13 @@ assert_profile_rejected \
   'production profile requires HTTPS' \
   'With acm_certificate_arn set, public_app_url must be HTTPS' \
   -var=public_app_url=http://maps.example.org
+assert_profile_valid 'origin with a trailing slash' -var=public_app_url=https://geo-1.example.org/
+for host in 192.0.2.1 geo..example.org geo.-example.org geo-.example.org "$(printf '%064d' 0).example.org" "$(printf '%060d.' 1 2 3 4 5)com"; do
+  assert_profile_rejected 'invalid production hostname' \
+    'production_profile also requires a public hostname' "-var=public_app_url=https://$host"
+done
+assert_profile_rejected 'a path is not part of the origin' \
+  'production_profile also requires a public hostname' -var=public_app_url=https://geo.example.org/app
 assert_profile_rejected \
   'S3 versioning is required' \
   'production_profile requires a geolens-<org-slug> name' \
@@ -157,6 +164,30 @@ assert_profile_rejected \
   'the production profile keeps one worker task' \
   'production_profile requires a geolens-<org-slug> name' \
   -var=worker_desired_count=2
+assert_profile_rejected 'the production profile keeps one job slot' \
+  'production_profile requires a geolens-<org-slug> name' -var=worker_concurrency=2
+if ! slots=$(terraform console -no-color -var=worker_concurrency=2 <<< 'var.worker_concurrency' 2>&1) ||
+   [[ "$slots" != 2 ]]; then
+  printf 'FAIL: the generic profile rejected two worker slots:\n%s\n' "$slots" >&2
+  exit 1
+fi
+echo 'PASS: the generic profile accepts two worker slots'
+assert_profile_rejected 'worker slots come from worker_concurrency' \
+  'extra_env cannot set any of' '-var=extra_env={WORKER_CONCURRENCY="4"}'
+assert_profile_rejected 'a secret cannot replace the validated job slots' \
+  'extra_secrets cannot redefine any of' \
+  '-var=extra_secrets={WORKER_CONCURRENCY="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/slots-AbCdEf"}'
+
+for task in app_task worker_task; do
+  for pair in 256:1536 512:512 1024:1024 1024:2048.5 2048:17408 4096:31744 8192:18432 16384:36864 32768:65536 1234:2048; do
+    assert_profile_rejected "$task rejects $pair" "$task must use a supported Fargate" \
+      "-var=$task={cpu=${pair%:*},memory=${pair#*:}}"
+  done
+done
+for pair in 256:512 512:4096 1024:2048 2048:16384 4096:30720 8192:61440 16384:122880 32768:249856; do
+  assert_profile_valid "supported task pair $pair" \
+    "-var=app_task={cpu=${pair%:*},memory=${pair#*:}}" "-var=worker_task={cpu=${pair%:*},memory=${pair#*:}}"
+done
 assert_profile_valid 'storage autoscaling turned off' -var=db_max_allocated_storage_gb=0
 assert_profile_valid 'a storage ceiling exactly 10 percent above the initial size' \
   -var=db_allocated_storage_gb=50 -var=db_max_allocated_storage_gb=55

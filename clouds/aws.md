@@ -15,8 +15,10 @@ Application Auto Scaling target and target-tracking policy on the ECS service,
 a worker service with its own desired count and a maximum storage threshold on
 the instance. Every app task and worker task holds database connections, and a
 rolling deploy runs old and new tasks together at the default 200% maximum, so
-read the [connection budget](README.md#database-connections) before raising
-either count.
+check the [rollout budget](../terraform/aws-ecs-fargate/README.md#connections-during-a-deploy)
+before raising either count. With the default pools and two api processes,
+one app and one worker can use 72 connections. Overlap both services during
+a rollout and that ceiling reaches 144, before admin and migration sessions.
 
 For a production deployment, use the recipe's
 [single-organization production profile](../terraform/aws-ecs-fargate/README.md#production-profile).
@@ -24,6 +26,12 @@ Each organization gets a separate stack and RDS instance. Shared RDS is not a
 supported configuration for this recipe.
 
 ## Database: RDS for PostgreSQL
+
+A point-in-time restore creates a new endpoint. Stop writes, recover the
+matching S3 objects and update the database URL for the migration task,
+api and worker before resuming traffic. On Terraform-managed stacks, use
+the [RDS cutover procedure](../terraform/aws-ecs-fargate/README.md#backups-and-restore)
+to keep later applies on that endpoint.
 
 Create an instance on PostgreSQL 15 or newer. 15 is the application floor: the
 baseline migration aborts below it with `GeoLens requires PostgreSQL 15+ (NULLS
@@ -89,14 +97,14 @@ runtime-role or shared-RDS support can be claimed.
 ## Storage: S3
 
 ```bash
-aws s3 mb s3://geolens-uploads --region us-east-1
+aws s3 mb 's3://<bucket-name>' --region us-east-1
 ```
 
 Browsers upload straight to the bucket with presigned URLs, so the bucket
 needs a CORS policy naming your application origin:
 
 ```bash
-aws s3api put-bucket-cors --bucket geolens-uploads --cors-configuration '{
+aws s3api put-bucket-cors --bucket '<bucket-name>' --cors-configuration '{
   "CORSRules": [
     {
       "AllowedOrigins": ["https://geolens.example.com"],
@@ -126,7 +134,7 @@ the same split the Terraform recipe applies:
         "s3:GetBucketLocation",
         "s3:ListBucketMultipartUploads"
       ],
-      "Resource": ["arn:aws:s3:::geolens-uploads"]
+      "Resource": ["arn:aws:s3:::<bucket-name>"]
     },
     {
       "Effect": "Allow",
@@ -137,7 +145,7 @@ the same split the Terraform recipe applies:
         "s3:AbortMultipartUpload",
         "s3:ListMultipartUploadParts"
       ],
-      "Resource": ["arn:aws:s3:::geolens-uploads/*"]
+      "Resource": ["arn:aws:s3:::<bucket-name>/*"]
     }
   ]
 }
@@ -446,6 +454,13 @@ GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
 
 No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate task exits nonzero, and the services stay on the task definition they run now, so the tasks on the previous release keep serving. The task's log lists the accounts. Fix them as above, then run the migrate task again before rolling the services onto 1.37.0. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
 
+The recipe pairs GeoLens 1.37.0 with TiTiler 2.5.1. When updating a
+manual deployment, remove the old `MALLOC_ARENA_MAX=2` setting from
+TiTiler and check that an upload still produces a tile.
+
+Pause new work and [drain requests and jobs](README.md#before-running-more-than-one-replica)
+before replacing 1.37.0 containers. The api and worker can miss the stop signal.
+
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
@@ -472,7 +487,7 @@ DATABASE_URL_OVERRIDE=postgresql://geolens:<password>@geolens-db.abc123.us-east-
 DATABASE_SSL_MODE=require
 
 STORAGE_PROVIDER=s3
-S3_BUCKET=geolens-uploads
+S3_BUCKET=<bucket-name>
 S3_REGION=us-east-1
 # Omit both keys when the task role or IRSA supplies credentials.
 S3_ACCESS_KEY_ID=<access-key-id>

@@ -75,7 +75,6 @@ locals {
     { name = "VSI_CACHE", value = "TRUE" },
     { name = "CPL_VSIL_CURL_CACHE_SIZE", value = "16777216" },
     { name = "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES", value = "YES" },
-    { name = "MALLOC_ARENA_MAX", value = "2" },
     { name = "AWS_DEFAULT_REGION", value = var.region },
   ]
 

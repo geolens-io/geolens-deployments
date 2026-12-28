@@ -7,7 +7,7 @@ variables, apply.
 
 | Recipe | Status | Manual path |
 | --- | --- | --- |
-| [`aws-ecs-fargate`](aws-ecs-fargate/) | Validated on a real account (2026-11-28, GeoLens 1.30.0 upgraded in place to 1.35.0). ECS Fargate, RDS PostgreSQL 17, S3, ElastiCache Valkey, ALB. | [`clouds/aws.md`](../clouds/aws.md) |
+| [`aws-ecs-fargate`](aws-ecs-fargate/) | [Trial upgrade from 1.35.0 to 1.37.0 and restore](aws-ecs-fargate/README.md#validated) on 2026-12-27. ECS Fargate, RDS PostgreSQL 17, S3, ElastiCache Valkey, ALB. | [`clouds/aws.md`](../clouds/aws.md) |
 | [`azure-container-apps`](azure-container-apps/) | Validated on a real subscription (2026-11-28, GeoLens 1.30.0 upgraded in place to 1.35.0). Container Apps, PostgreSQL Flexible Server 17, Blob Storage with an Azure Files staging share, optional Azure Managed Redis. | [`clouds/azure.md`](../clouds/azure.md) |
 | Google Cloud | Planned, not started: [#42](https://github.com/geolens-io/geolens-deployments/issues/42). | [`clouds/google-cloud.md`](../clouds/google-cloud.md) |
 | DigitalOcean | Planned, not started: [#43](https://github.com/geolens-io/geolens-deployments/issues/43). | [`clouds/digitalocean.md`](../clouds/digitalocean.md) |
@@ -190,3 +190,52 @@ Run the commands in the same shell. Stop on any failed command.
    only the evidence you need under your state retention policy.
 10. Record the date, region, versions, health results, data checks and
     teardown in the recipe README's “Validated” section and in the PR.
+
+## Rehearsing a database cutover
+
+Use a disposable stack with synthetic data. Save a successful
+[`ingest-smoke.sh`](../.github/ci/ingest-smoke.sh) log and an export before
+you start. Close ingress to writers, drain jobs, pause scheduled work and
+stop the apps. Record the UTC recovery point and the matching object
+versions or snapshots. Database backups do not contain the files.
+
+Freeze other Terraform runs. Check the cloud identity, backend, workspace,
+stack and database against the live resources. Keep the original database,
+keys, state and configuration until the restored stack passes its checks.
+Save a private state backup outside the checkout, for example in Bash with
+`umask 077` and `terraform state pull > "$scratch/before-cutover.tfstate"`.
+Protect plan files the same way.
+
+For a local rehearsal, work on a separate copy of the initialized recipe,
+inputs and state. Verify the copies with `cmp` before changing bindings.
+As soon as you change a binding, use only the recovery copy for all
+further operations, including rollback, inventory and teardown. Otherwise
+you could destroy from stale state that still points at the source.
+
+For a shared backend, use its normal locking and state backups. Copying the
+directory alone still targets the same remote state.
+
+Follow the [RDS cutover steps](aws-ecs-fargate/README.md#backups-and-restore).
+`terraform state rm` leaves the original database running. After removing
+the old bindings, run only the imports and plans in the recipe's procedure.
+If an import fails, keep writers paused. Complete the imports or restore the
+original bindings and configuration before proceeding.
+
+Keep the private [override file](https://developer.hashicorp.com/terraform/language/files/override)
+with the stack inputs on every subsequent run. An apply without it could
+revert the database name or plan a replacement. Keep `prevent_destroy`
+until you deliberately retire that database.
+
+Before reopening writes, verify the new endpoint, migrations, sign-in,
+`/api/health`, and both original datasets using the saved log as the fourth
+argument to the smoke test. Compare the export, ingest a fresh pair, then
+require `terraform plan -detailed-exitcode` to exit 0. If verification fails
+before new writes, pause the apps again and reverse the imports and endpoint
+change. After new writes, reconcile them and their files before switching back.
+An older state file alone cannot undo live changes.
+
+To tear down the rehearsal stack, first confirm that the unused database
+has been retired and that the active database is safe to remove.
+Remove only the `prevent_destroy` setting from the override, keeping
+the database identifier in place. Review
+`terraform plan -destroy` against the final inventory before proceeding.

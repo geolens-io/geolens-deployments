@@ -98,10 +98,19 @@ run aws-recovered 1 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
   lacks aws-recovered 'other-postgres' &&
   pass "AWS: the imported database is tracked by resource ID after a restore"
 
+reply aws-backups sts__get-caller-identity '111111111111\n'
+reply aws-backups rds__describe-db-snapshots__DbiResourceId 'restore-copy\trestored-postgres\tmanual\tdb-REAL\nother-copy\tother-postgres\tmanual\tdb-OTHER\n'
+reply aws-backups rds__describe-db-instance-automated-backups__DbiResourceId 'restored-postgres\tretained\tdb-REAL\nother-postgres\tretained\tdb-OTHER\n'
+run aws-backups 0 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
+  has aws-backups 'NOTE  RDS snapshot (manual): restore-copy' &&
+  has aws-backups 'NOTE  RDS automated backup: restored-postgres (retained)' &&
+  lacks aws-backups 'other-copy' && lacks aws-backups 'other-postgres' && lacks aws-backups 'LEFT' &&
+  pass "AWS: backups of a deleted restored instance are notes by resource ID"
+
 reply aws-lookalikes sts__get-caller-identity '111111111111\n'
 reply aws-lookalikes rds__describe-db-instances 'glv1-db\tdb-OTHER\nglv1-2026\tdb-ANOTHER\nglv1-2026101809000012340000000a\tdb-REPLACEMENT\n'
-reply aws-lookalikes rds__describe-db-snapshots 'keep-backup\tglv1-db\tmanual\nglv1-final-20261018090000\tglv1-2026101809000012340000000a\tmanual\n'
-reply aws-lookalikes rds__describe-db-instance-automated-backups 'glv1-abc\tretained\n'
+reply aws-lookalikes rds__describe-db-snapshots 'keep-backup\tglv1-db\tmanual\tdb-OTHER\nglv1-final-20261018090000\tglv1-2026101809000012340000000a\tmanual\tdb-REPLACEMENT\n'
+reply aws-lookalikes rds__describe-db-instance-automated-backups 'glv1-abc\tretained\tdb-OTHER\n'
 reply aws-lookalikes s3api__list-buckets 'glv1-deadbeef\n'
 reply aws-lookalikes ec2__describe-vpcs__Name=tag:Name 'vpc-other\tvpc-another\n'
 reply aws-lookalikes ec2__describe-network-interfaces 'eni-other\teni-another\n'

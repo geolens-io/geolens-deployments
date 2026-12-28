@@ -84,16 +84,18 @@ while read -r db id; do
 done <<<"$out"
 # Neither a manual snapshot nor a retained backup is a managed stack resource.
 out=$(rows rds describe-db-snapshots \
-  --query 'DBSnapshots[].[DBSnapshotIdentifier,DBInstanceIdentifier,SnapshotType]')
-while read -r snap db type; do
-  if [[ $snap =~ ^${name}-final-[0-9]{14}$ || $db =~ ^${name}-[0-9a-f]+$ ]]; then
+  --query 'DBSnapshots[].[DBSnapshotIdentifier,DBInstanceIdentifier,SnapshotType,DbiResourceId]')
+while read -r snap db type id; do
+  if [[ $snap =~ ^${name}-final-[0-9]{14}$ || $db =~ ^${name}-[0-9a-f]+$ ]] || owned aws_db_instance "$id"; then
     note "RDS snapshot ($type)" "$snap"
   fi
 done <<<"$out"
 out=$(rows rds describe-db-instance-automated-backups \
-  --query 'DBInstanceAutomatedBackups[].[DBInstanceIdentifier,Status]')
-while read -r db st; do
-  [[ ! $db =~ ^${name}-[0-9a-f]+$ ]] || note "RDS automated backup" "$db ($st)"
+  --query 'DBInstanceAutomatedBackups[].[DBInstanceIdentifier,Status,DbiResourceId]')
+while read -r db st id; do
+  if [[ $db =~ ^${name}-[0-9a-f]+$ ]] || owned aws_db_instance "$id"; then
+    note "RDS automated backup" "$db ($st)"
+  fi
 done <<<"$out"
 out=$(list rds describe-db-subnet-groups --query 'DBSubnetGroups[].DBSubnetGroupName' | generated)
 for group in $out; do candidate aws_db_subnet_group "$group" "RDS subnet group" "$group"; done

@@ -19,6 +19,10 @@ The commands below install from a checkout, so they name the chart by its path,
 hosted repository instead, substitute `geolens/geolens`, or the OCI reference
 `oci://ghcr.io/geolens-io/charts/geolens`.
 
+Keep existing 1.37 releases pinned. The pre-upgrade hook runs before the
+old workers stop. Read [Migrations and upgrades](#migrations-and-upgrades)
+before changing images or running `helm upgrade`.
+
 ## Traffic topology
 
 The ingress (or your own edge) sends **all** traffic to the frontend Service.
@@ -427,6 +431,10 @@ Beyond one api replica:
   connection pool. Work out the total against your database's
   `max_connections` before adding replicas or enabling an HPA; the formula is
   in [Database connections](../../clouds/README.md#database-connections).
+  With the unreleased 1.38 defaults, two API pods at one process each
+  plus one ingest worker need 72 ordinary slots including operations.
+  One extra API pod during a rollout brings that to 97 before other
+  clients. Check the actual surge and autoscaler limits.
 - **Set `frontend.trustedProxyCidrs`.** With several frontend pods behind an
   ingress, nginx still needs the proxy hops listed as `TRUSTED_PROXY_CIDRS` to
   see the real client, or the anonymous raster rate limit lands in one bucket.
@@ -641,6 +649,32 @@ uploaded source files live there. Restore procedures are in the main repo's
 
 ## Migrations and upgrades
 
+Upgrading to 1.38 (unreleased) is blocked on this chart. It targets 1.37.0.
+Overriding the image tags runs the migration hook while old workers can
+still write. The chart also rolls the API and frontend independently.
+A [staging rehearsal](../../clouds/README.md#before-a-138-upgrade) must
+keep traffic off the new frontend until every API pod runs 1.38.
+
+For that rehearsal, verify the cluster context and set `namespace` and
+`release` to the installed release's namespace and name. Find its worker
+by label, since `fullnameOverride` and the chart name affect resource names.
+
+```bash
+selector="app.kubernetes.io/instance=${release:?},app.kubernetes.io/component=worker"
+kubectl -n "${namespace:?}" get deployments -l "$selector"
+kubectl -n "${namespace:?}" get pods -l "$selector" -o wide
+```
+
+Stop if either query fails or the expected Deployment is missing. Pause
+GitOps and worker autoscaling (including KEDA) and disable automatic rollback.
+Once jobs drain, scale the matched Deployment to zero. Repeat both queries
+and require zero replicas and no pods, including terminating pods. Check
+for workers outside this release using the same database. Repeat the checks
+after any interruption and keep old workers stopped. A failed hook can
+leave migrations applied.
+
+### Upgrades through 1.37
+
 Migrations run in a `pre-install,pre-upgrade` hook Job, so new pods only start
 against a migrated schema and repeated `helm upgrade`s never trip Kubernetes'
 immutable-Job rule. The api pods skip their own boot-time migration while the
@@ -656,8 +690,9 @@ keep both until the next upgrade or sync replaces them. `helm uninstall`
 never removes hook resources, so delete a leftover
 `<release>-migrate-secrets` or `<release>-migrate` by hand.
 
-To upgrade GeoLens: bump the three `ghcr.io/geolens-io/*` image tags (they
-track GeoLens releases; a weekly CI check flags drift) and `helm upgrade`.
+For releases through 1.37, read the target version's notes below, then
+update the three `ghcr.io/geolens-io/*` image tags together and run
+`helm upgrade`.
 
 Upgrading to 1.22.0 from an earlier release: file replacements use a new
 worker task. A replacement submitted while a worker from the previous release

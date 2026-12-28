@@ -9,6 +9,14 @@ console path, and read this page for what it is doing.
 [`examples/values-aws.yaml`](../examples/values-aws.yaml) is the EKS
 equivalent for the Helm chart.
 
+Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
+before migration. On ECS, a desired count alone cannot prove that old
+workers have stopped. Verify zero running or pending worker tasks,
+including standalone tasks, and prevent service rollback. The
+[Terraform recipe](../terraform/aws-ecs-fargate/README.md#upgrading-geolens)
+cannot enforce that order. Keep 1.37 pinned until the procedure
+has been validated.
+
 The recipe's [Scaling section](../terraform/aws-ecs-fargate/README.md#scaling)
 lists its knobs and the alarms worth setting. By hand, the equivalents are an
 Application Auto Scaling target and target-tracking policy on the ECS service,
@@ -16,9 +24,10 @@ a worker service with its own desired count and a maximum storage threshold on
 the instance. Every app task and worker task holds database connections, and a
 rolling deploy runs old and new tasks together at the default 200% maximum, so
 check the [rollout budget](../terraform/aws-ecs-fargate/README.md#connections-during-a-deploy)
-before raising either count. With the default pools and two api processes,
-one app and one worker can use 72 connections. Overlap both services during
-a rollout and that ceiling reaches 144, before admin and migration sessions.
+before raising either count. The 1.37 pools, queue and probes alone can
+use 72 connections with two API processes and one worker. Overlapping
+both services doubles that to 144. The recipe also works out the 1.38
+budget with direct clients included.
 
 For a production deployment, use the recipe's
 [single-organization production profile](../terraform/aws-ecs-fargate/README.md#production-profile).

@@ -57,6 +57,11 @@ recipe is what proves the prose.
 
 ## Validating a recipe change
 
+The procedure below covers upgrades through 1.37. Neither recipe can
+[upgrade to 1.38](../clouds/README.md#before-a-138-upgrade) (unreleased)
+yet. Before testing a new pin, the recipe must be able to stop every old
+worker and verify that none can restart before or during migration.
+
 A change to what an apply creates, or to the settings a container ends up
 with, is tried on a real account before it merges. The run upgrades a stack in
 place, since that is what an operator does, and leaves nothing behind.

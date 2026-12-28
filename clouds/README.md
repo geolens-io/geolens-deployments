@@ -54,6 +54,49 @@ Two other paths exist and are usually less work:
   recipe provisions the same services the page describes, so read the page for
   what the recipe is doing and skip the console steps.
 
+## Before a 1.38 upgrade
+
+GeoLens 1.38 is unreleased. Keep existing installations on 1.37 until
+your deployment path has passed a staging rehearsal. A 1.37 worker can
+still delete rows under a paused retention policy or put account names
+back into analysis lineage. **Stop every old worker before migration 0114**
+and keep them stopped even if a later migration fails.
+
+Use these checks to review a proposed upgrade against the
+[upgrade guide](https://docs.getgeolens.com/guides/quickstart/upgrade/).
+Plan a maintenance window if you cannot control which versions serve traffic.
+
+1. Confirm the running images and target database. Check the frontend URL
+   settings and register `<API base>/auth/oauth/<provider>/callback` with
+   each provider. In 1.38 the API base comes from `PUBLIC_API_URL`, then
+   legacy `PUBLIC_BASE_URL`, then `PUBLIC_APP_URL` plus `/api`. Remove stale
+   aliases. The recipes set both URLs from `public_app_url`. For a separate
+   API origin on a manual install, set `PUBLIC_API_URL` explicitly.
+2. Have editors save drafts. Pause scheduled publishes, imports, refreshes,
+   replacements, competing edits, group changes and story edits. Let jobs
+   and cleanup finish. Disable any retention rule whose next run could
+   delete needed rows. Move your files out of `workspace/exports/<uuid>/`
+   and `tenants/<id>/workspace/exports/<uuid>/`.
+3. Suspend reconciliation, autoscaling and automatic rollback. Stop writers,
+   verify zero workers across all deployments sharing the database, then
+   preserve a consistent database and storage backup with the migration
+   revision, configuration and image versions outside normal rotation.
+4. Test an interrupted migration too. Verify the old workers stay down.
+   Check running jobs, locks, applied revisions and later writes before
+   retrying or restoring. If 0119 fails, 0114 may already have paused
+   retention. Keep the original backup and account for all later writes
+   before any restore. Never restart old workers on a migrated database.
+5. After migration, replace every API instance before serving the new web
+   app. Have editors reload and check access before resuming work. Verify
+   worker versions before restarting imports or replacements. Wait for the
+   new ingest workers and frontend proxy before exporting a workspace.
+   Disable compression on the download route at other proxies. Update any
+   backup service before the first local export. Review paused retention
+   rules before enabling them.
+6. Record each component version and post-migration writes. Test a fresh
+   sign-in and open OGC, STAC and DCAT links from another network. Verify
+   a new backup matches the upgraded database and storage.
+
 ## Database connections
 
 GeoLens opens its own connection pools, so the number of database connections
@@ -64,7 +107,7 @@ settings (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `TILE_POOL_MAX_SIZE`); the
 [Configuration Reference](https://docs.getgeolens.com/guides/quickstart/configuration/#connection-pool-tuning)
 covers each one.
 
-One uvicorn worker process in the api holds, at most:
+For the pinned 1.37 images, budget these pools and probes per api process:
 
 | Pool | Setting | Default |
 | --- | --- | --- |
@@ -88,10 +131,10 @@ connections = api_replicas x UVICORN_WORKERS x 27
 ```
 
 For example, 2 api replicas with 2 uvicorn workers each plus 1 worker is
-`2 x 2 x 27 + 18 = 126` connections at the ceiling. Pools open connections on
-demand, so an idle install sits far lower, but a burst of tile requests can
-reach the ceiling. During a rolling deploy old and new replicas overlap, so
-budget for both. Keep the total under about 80 percent of the database's
+`2 x 2 x 27 + 18 = 126` connections before direct clients and operations.
+Pools open connections on demand, so a burst of tile requests can use
+many more slots than an idle installation. During a rolling deploy,
+budget for both old and new replicas. Keep the total under about 80 percent of the database's
 `max_connections`, and leave room for your own admin sessions.
 
 To shrink the number, lower `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` and
@@ -108,6 +151,30 @@ The [startup fix](https://github.com/geolens-io/geolens/pull/3276) makes
 that mode possible. Keep a direct connection for schema migrations and
 test the specific service with queued imports and tiles. The recipes use
 direct connections and have not validated a managed pooler.
+
+### Planning for 1.38 (unreleased)
+
+With direct database connections, count each process that can run at the
+same time, including surge replicas. These estimates use the 1.38 defaults.
+
+- Each API process needs up to 25 slots. Allow 13 for the ORM, 4 for tiles,
+  3 for the queue, 1 for readiness and 4 for direct GDAL exports. With only
+  `TILE_POOL_MIN_SIZE` set above 4, use that minimum for the pool even
+  though the render limit stays at 4.
+- Each single-tenant worker consuming `ingest` needs up to 20 slots at one
+  concurrent import. Allow 13 for the ORM, 3 for the queue, 1 for readiness,
+  1 per concurrent import and 2 listeners. Keep an `ingest` worker. It
+  starts a separate one-slot export consumer even at `WORKER_CONCURRENCY=1`.
+  Never add `workspace` to `WORKER_QUEUES` yourself. Other workers need
+  only one listener. `DB_USE_EXTERNAL_POOLER=true` disables both listeners.
+  Count the pooler's server connections and clients that bypass it separately.
+
+Reserve two more ordinary slots for operations. With one ingest worker,
+the total is 47 for one API process, 72 for two and 97 for three.
+Add monitoring, backups and other clients. Compare the total with ordinary
+slots after provider and PostgreSQL reservations and check role and database
+limits. Reduce process counts or pools, avoid overlap or increase capacity
+before deploying. Unlimited overflow gives no finite ceiling.
 
 ## High availability
 

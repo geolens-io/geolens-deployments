@@ -7,6 +7,10 @@ patch, and it pulls the published images straight from ghcr.io.
 This is a community recipe, maintained on a best-effort basis like the Helm
 chart. Docker Compose is still the primary documented install path.
 
+For an existing installation, [check the upgrade path](#upgrading-geolens)
+before applying. Keep 1.37 pinned. This recipe cannot safely install the
+unreleased 1.38 over a running 1.37 stack.
+
 ## What it deploys
 
 ```
@@ -196,10 +200,20 @@ the api hands out, and a mismatch breaks browser uploads.
 
 ## Upgrading GeoLens
 
-Bump `geolens_version` and apply. A stack that leaves it at the recipe default
-moves to the newest validated release on its next apply, so pin it in
-`terraform.tfvars`, and take a 1.26 stack through 1.27.1 before any later
-release (see the 1.29.0 note below). The migrate task definition changes, so the
+Upgrading to 1.38 (unreleased) is blocked. Do not override
+`geolens_version`. `worker_desired_count` must be at least one and the
+migrate task runs before ECS replaces the worker service. The circuit
+breaker can restore the old task definition.
+Wait until the recipe can verify that every old worker has stopped and
+passes the [upgrade checks](../../clouds/README.md#before-a-138-upgrade)
+on a real account.
+
+For supported releases through 1.37, read the target version's notes.
+Take a 1.26 stack through 1.27.1 before any later release (see the
+1.29.0 note below). Pin `geolens_version` in `terraform.tfvars` before
+applying, or the next apply picks up the recipe default.
+
+The migrate task definition changes, so the
 migration runs again against the new image, and only then do the services roll.
 The circuit breaker rolls a failed deployment back to the previous task
 definition.
@@ -580,12 +594,19 @@ the two limits cannot drift apart.
 
 ### Connections during a deploy
 
-The recipe runs two api processes per app task. At the
-[default pool sizes](../../clouds/README.md#database-connections), each
-can open 27 database connections and each worker task can open 18.
-One app and one worker can reach 72. Two app tasks and one worker can
-reach 126. If both services overlap their replacements, even the initial
-one-of-each configuration can reach 144.
+The recipe runs two api processes per app task. With the
+[1.37 defaults](../../clouds/README.md#database-connections), pools,
+queues and probes account for up to 27 connections per api process
+and 18 per worker. One app task and one worker can reach 72. Two app
+tasks and one worker can reach 126. Overlapping both services doubles
+the initial 72 to 144, before direct clients and operations.
+
+For 1.38 (unreleased), [budget for direct clients and the export listener](../../clouds/README.md#planning-for-138-unreleased).
+With one import and both listeners, one app and one worker need
+`2 × 25 + 20 = 70` slots, or 72 with operations. Two fully active 1.38
+copies of both services would need 142 with operations, before other
+clients. This is a planning estimate. Avoid that overlap or increase
+capacity before testing the new images.
 
 Use `SHOW max_connections` on the target instance. Reserve capacity for
 migrations and administration, and size for the maximum task counts during

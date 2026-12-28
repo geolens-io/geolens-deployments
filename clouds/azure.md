@@ -9,6 +9,14 @@ subscription. Azure Blob Storage is a first-class storage backend in the
 application, so the manual path below is a supported deployment, not a
 workaround.
 
+Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
+before migration. Check every Container Apps worker revision for running
+replicas, including revisions without ingress. Routing traffic away from
+an old revision does not stop background jobs. The
+[Terraform recipe](../terraform/azure-container-apps/README.md#upgrading-geolens)
+cannot stop all workers before the migration job. Keep 1.37 pinned until
+the procedure has been validated.
+
 Many subscriptions cannot create a Flexible Server in the busiest regions
 (eastus, eastus2 and westus2 among them), and Container Apps turns new
 environments away in regions short of capacity. Check with
@@ -185,7 +193,9 @@ so an upload through the api that takes longer fails; see
 **Database connections.** B1ms allows only 35 usable connections; the formula
 is in [Database connections](README.md#database-connections) and the numbers in
 the [recipe README](../terraform/azure-container-apps/README.md#database-connections).
-On B1ms run one api process and leave `UVICORN_MAX_REQUESTS` unset.
+Two fully active 1.38 revisions could need 38 slots before operations,
+more than B1ms provides. Avoid overlap or use a larger tier. On B1ms
+run one api process and leave `UVICORN_MAX_REQUESTS` unset.
 GeoLens 1.35 and 1.37 ignore it with a single process. Older images could
 stop that process. Choose a larger database tier before increasing
 concurrency. Azure's built-in PgBouncer needs separate validation. See

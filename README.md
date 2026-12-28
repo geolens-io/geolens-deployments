@@ -40,6 +40,10 @@ metrics endpoints. Read it first, then pick a cloud in [`clouds/`](clouds/).
 
 ## Install
 
+For an existing 1.37 installation, keep the chart and recipes pinned.
+They cannot yet [upgrade to 1.38](clouds/README.md#before-a-138-upgrade)
+(unreleased) safely. The migration runs before old workers stop.
+
 The chart is published to a hosted Helm repository:
 
 ```bash

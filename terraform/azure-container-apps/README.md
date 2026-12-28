@@ -8,6 +8,10 @@ This is a community recipe, maintained on a best-effort basis like the Helm
 chart. Docker Compose is still the primary documented install path.
 [`clouds/azure.md`](../../clouds/azure.md) is the manual counterpart.
 
+For an existing installation, [check the upgrade path](#upgrading-geolens)
+before applying. Keep 1.37 pinned. This recipe cannot safely install the
+unreleased 1.38 over a running 1.37 stack.
+
 ## What it deploys
 
 ```
@@ -124,10 +128,20 @@ Azure is still issuing would otherwise stall the apply.
 
 ## Upgrading GeoLens
 
-Bump `geolens_version` and apply. A stack that leaves it at the recipe default
-moves to the newest validated release on its next apply, so pin it in
-`terraform.tfvars`, and take a 1.26 stack through 1.27.1 before any later
-release (see the 1.29.0 note below). The migrate job's image changes, so the
+Upgrading to 1.38 (unreleased) is blocked. Do not override
+`geolens_version`. `worker_replicas` must be at least one and the migrate
+job runs before Container Apps replaces the worker revision. The old
+revision can keep running during the switch.
+Wait until the recipe can verify that every old worker has stopped and
+passes the [upgrade checks](../../clouds/README.md#before-a-138-upgrade)
+on a real account.
+
+For supported releases through 1.37, read the target version's notes.
+Take a 1.26 stack through 1.27.1 before any later release (see the
+1.29.0 note below). Pin `geolens_version` in `terraform.tfvars` before
+applying, or the next apply picks up the recipe default.
+
+The migrate job's image changes, so the
 migration runs again against the new image, and only then do the apps roll
 onto a new revision. Container Apps keeps the old revision serving until the
 new one is ready, but Terraform does not wait for that, so check it after an
@@ -492,7 +506,7 @@ images could stop the only process, so the plan still rejects that setting
 on B1ms. The api gets `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0` and a tile
 pool with `TILE_POOL_MIN_SIZE=1` and `TILE_POOL_MAX_SIZE=1`. The worker gets
 `DB_POOL_SIZE=worker_concurrency` and `DB_MAX_OVERFLOW=0`. `extra_env`
-overrides the pool settings. Per process the worst case is
+overrides the pool settings. For 1.37 the pool and queue budget starts at
 `DB_POOL_SIZE + DB_MAX_OVERFLOW + 3` for the job queue connector, plus one
 held for readiness probes, `TILE_POOL_MAX_SIZE` in the api and one connection
 that listens for jobs in the worker:
@@ -503,6 +517,15 @@ worker  1 replica   x (1 + 0 + 3 + 1 + 1)         =  6
 one revision                                      = 13
 a rolling revision runs old and new together      = 26   (limit 35)
 ```
+
+These 1.37 figures exclude direct clients and operations. Under the
+[1.38 sizing rules](../../clouds/README.md#planning-for-138-unreleased)
+(unreleased), the same B1ms settings give 11 API connections including
+4 direct exports, plus 8 worker connections with one import and both
+listeners. That makes 19 per revision. Two fully active 1.38 revisions
+would need 38 before operations or other clients, exceeding the 35
+ordinary slots. This is a planning estimate. Avoid overlap or choose a
+larger tier before testing the new images.
 
 GeoLens 1.26.0 holds no readiness connection, so it uses one fewer in each
 process. The cost is one tile render at a time in the api. B1ms has room for

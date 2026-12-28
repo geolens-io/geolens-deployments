@@ -158,6 +158,13 @@ Run the commands in the same shell. Stop on any failed command.
    fi
    ```
 
+   After an RDS cutover, verify the restored data and services first.
+   Confirm the source by its saved resource ID and wait for its owner to
+   finish retiring it **before** destroying the stack. The source still
+   uses the stack's DB subnet group and security group. If you need to
+   keep it for rollback, keep the stack and its state until the owner
+   confirms the source is gone.
+
    Confirm the account and compare the destroy plan to that inventory.
    Run `terraform destroy` from the candidate. If it fails, check live
    state and the remaining plan before retrying. The Azure recipe's
@@ -171,8 +178,7 @@ Run the commands in the same shell. Stop on any failed command.
 
    After an RDS cutover, repeat the AWS sweep with
    `"$scratch/aws-source.tsv"` in place of `"$scratch/aws.tsv"`.
-   Account for the source separately. Confirm its retirement or document
-   the owner and retention period before closing the rehearsal.
+   Check both inventories for retained backups and snapshots.
 
    A `LEFT` line makes the sweep exit 1. AWS requires a matching saved
    identifier in the same account, region and stack. Without an inventory

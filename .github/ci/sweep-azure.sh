@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Lists what an azure-container-apps stack left behind after
 # `terraform destroy`. Read-only. Every LEFT line is in the stack's own
-# resource groups, a soft-deleted workspace included, since it holds the name
-# for the next apply; delete it. Exits 1 on any LEFT. The recipe creates no
+# resource groups, including any soft-deleted workspace holding the name.
+# Verify ownership and retention before acting. Exits 1 on any LEFT. The recipe creates no
 # Key Vault, so none is checked.
 #
 #   sweep-azure.sh <name> <subscription-id>

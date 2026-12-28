@@ -35,5 +35,25 @@ for version in $versions; do
     fi
   done
 done
+
+# A version heading alone cannot catch a copy of the account check that
+# groups by the wrong field or omits a tenant.
+account_check() {
+  awk '/^Upgrading to / {version = /^Upgrading to 1[.]37[.]0:/}
+       version && /^```sql$/ {sql=1; next}
+       sql && /^```$/ {exit}
+       sql' "$1"
+}
+query=$(account_check helm/geolens/README.md)
+if [ -z "$query" ]; then
+  echo "missing 1.37.0 account check in the chart README" >&2
+  exit 1
+fi
+for file in "${targets[@]}"; do
+  if [ "$(account_check "$file")" != "$query" ]; then
+    echo "::error file=$file::the 1.37.0 account check differs from the chart README"
+    fail=1
+  fi
+done
 [ "$fail" = 0 ] && echo "upgrade notes ${checked[*]-} reach ${targets[*]}"
 exit "$fail"

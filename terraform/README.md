@@ -61,80 +61,132 @@ A change to what an apply creates, or to the settings a container ends up
 with, is tried on a real account before it merges. The run upgrades a stack in
 place, since that is what an operator does, and leaves nothing behind.
 
-1. From a checkout of this repository, copy the released recipe and
-   `.github/ci` from `origin/main` to a scratch directory outside it, so no
-   state or tfvars land in a checkout. The baseline is what operators run
-   today.
+Use a dedicated, disposable stack with synthetic data. The procedure assumes
+a Bash shell, local state in the default workspace, a separate `.terraform`
+directory in each copy (`TF_DATA_DIR` unset) and no concurrent applies.
+Run the commands in the same shell. Stop on any failed command.
 
-   ```sh
+1. Pick a recipe. Review both commits before giving the shell access to
+   a cloud account. Check the Terraform code, provider lockfiles and
+   `.github/ci` scripts. The candidate smoke test runs against the baseline
+   with its admin password before the first upgrade plan. Stop unless both
+   revisions are trusted. Archive the reviewed commits in a private
+   directory. The smoke test and inventory use `jq`.
+
+   ```bash
+   set -eo pipefail
+   umask 077
    checkout=$(git rev-parse --show-toplevel)
+   recipe=aws-ecs-fargate  # or azure-container-apps
+   baseline=$(git rev-parse --verify 'origin/main^{commit}')
+   revision=$(git rev-parse --verify 'HEAD^{commit}')
    scratch=$(mktemp -d)
-   git -C "$checkout" archive origin/main terraform/<recipe> .github/ci | tar -x -C "$scratch"
+   git -C "$checkout" archive "$baseline" "terraform/$recipe" | tar -x -C "$scratch"
+   git -C "$checkout" archive "$revision" .github/ci | tar -x -C "$scratch"
+   ci="$scratch/.github/ci"
+   cd "$scratch/terraform/$recipe"
    ```
 
-2. Work in `$scratch/terraform/<recipe>`. Write `terraform.tfvars` there with
-   a short unused `name`, the previous release as `geolens_version`, and for
-   AWS `skip_final_snapshot = true` and `s3_force_destroy = true`, so the
-   stack can be destroyed outright.
-3. Apply and take a baseline. The password stays in a variable; don't
-   print it.
+2. Write `terraform.tfvars` with a short unused `name` and the previous
+   `geolens_version`. For an AWS trial, `skip_final_snapshot = true` and
+   `s3_force_destroy = true` allow teardown with the test objects still in
+   the bucket. Keep these settings away from any stack holding real data.
+3. Review the plan, apply and save the IDs of the original vector and raster.
 
-   ```sh
-   terraform init && terraform apply
+   ```bash
+   terraform init -lockfile=readonly
+   terraform apply
    url=$(terraform output -raw app_url)
    user=$(terraform output -raw admin_username)
    password=$(eval "$(terraform output -raw admin_password_command)")
-   curl -sf "$url/api/health"
-   "$scratch/.github/ci/ingest-smoke.sh" "$url" "$user" "$password"
+   curl -fsS "$url/api/health"
+   "$ci/ingest-smoke.sh" "$url" "$user" - <<<"$password" | tee "$scratch/before.log"
    ```
 
-4. Move to what is under test, on the same state. A version bump changes
-   only `geolens_version` in `terraform.tfvars`. A branch that changes the
-   recipe or `.github/ci` replaces both directories, so files it deletes or
-   renames don't linger. Keep the tfvars, the state and `.terraform/`, and
-   take the branch's `.terraform.lock.hcl`, which carries any provider pin
-   it moves:
+4. From the baseline directory, prepare the revision under test. The
+   [helper](../.github/ci/prepare-upgrade.sh) extracts it alongside the
+   baseline, copies the inputs, state and any `recovery_override.tf`, then
+   initializes with the candidate's provider lockfile and compares the
+   copies with the originals. It leaves the baseline and backups in place.
+   If preparation fails, stop here. Once the first apply starts in the
+   candidate directory, its state is authoritative even if the apply
+   fails partway. Never apply or destroy from the old copy again.
 
-   ```sh
-   r=$scratch/terraform/<recipe>
-   keep=$(mktemp -d "$scratch/keep.XXXXXX")
-   mv "$r/terraform.tfvars" "$r"/terraform.tfstate* "$r/.terraform" "$keep/"
-   rm -rf "$r" "$scratch/.github/ci"
-   git -C "$checkout" archive <branch> terraform/<recipe> .github/ci | tar -x -C "$scratch"
-   mv "$keep/terraform.tfvars" "$keep"/terraform.tfstate* "$keep/.terraform" "$r/"
-   cd "$r" && terraform init
+   ```bash
+   next=$("$ci/prepare-upgrade.sh" "$checkout" "$revision")
+   cd "$next"
+   ci=$(cd ../../.github/ci && pwd)
    ```
 
-   Apply while polling `/api/health` every 10 seconds. Every poll should
-   answer 200.
-5. Confirm the migrate step ran the new revisions: on AWS,
-   `aws logs tail /ecs/<name>-migrate --since 1h`; on Azure,
-   `az containerapp job logs show --resource-group <name>-rg --name <name>-migrate --execution <execution> --container migrate`,
-   with the execution from `az containerapp job execution list`.
-6. Check that the baseline's datasets still serve their collection items and
-   raster tile, then run `ingest-smoke.sh` again with the same arguments.
-7. Save what the stack owns, then `terraform destroy`. On Azure, run the
-   destroy until it completes; Teardown in the recipe README explains the
-   four runs.
+   Update the pinned inputs in the new `terraform.tfvars`. Follow the
+   version-specific preflight in the recipe README. Review the plan for
+   unintended replacements. During the apply, poll `/api/health` every
+   10 seconds and record every response. Expect HTTP 200.
+5. Check the migration revisions in the logs and the running images on
+   both services. Run the command for your cloud. On Azure, get the
+   execution name from `az containerapp job execution list`.
 
    ```sh
+   aws logs tail /ecs/<name>-migrate --since 1h
+   az containerapp job logs show --resource-group <name>-rg \
+     --name <name>-migrate --execution <execution> --container migrate
+   ```
+6. Read both original features and the original raster tile, then repeat
+   ingestion. A follow-up plan must propose no changes.
+
+   ```bash
+   "$ci/ingest-smoke.sh" "$url" "$user" - "$scratch/before.log" <<<"$password"
+   "$ci/ingest-smoke.sh" "$url" "$user" - <<<"$password"
+   terraform plan -detailed-exitcode
+   ```
+
+7. Save the inventory before teardown. If you also rehearse an RDS
+   cutover, save a separate inventory as `aws-source.tsv` with the same
+   filter **before** changing the database binding. Record the source
+   instance ID, who will retire it and when. Once Terraform tracks the
+   restored database, a destroy leaves the source running.
+
+   Keep all files private. Only pipe
+   the JSON state into the filter, since unfiltered output contains secrets.
+
+   ```bash
    terraform state list > "$scratch/owned.txt"
    terraform show -no-color > "$scratch/owned-detail.txt"
+   if [ "$recipe" = aws-ecs-fargate ]; then
+     terraform show -json | jq -er -f "$ci/aws-inventory.jq" > "$scratch/aws.tsv"
+     grep -q '^aws_ecs_cluster[[:space:]]' "$scratch/aws.tsv"
+   fi
    ```
 
-8. Sweep for leftovers:
+   After an RDS cutover, verify the restored data and services first.
+   Confirm the source by its saved resource ID and wait for its owner to
+   finish retiring it **before** destroying the stack. The source still
+   uses the stack's DB subnet group and security group. If you need to
+   keep it for rollback, keep the stack and its state until the owner
+   confirms the source is gone.
+
+   Confirm the account and compare the destroy plan to that inventory.
+   Run `terraform destroy` from the candidate. If it fails, check live
+   state and the remaining plan before retrying. The Azure recipe's
+   [teardown notes](azure-container-apps/README.md#teardown) cover polling errors.
+8. Run the sweep for the correct cloud with the same account and region.
 
    ```sh
-   "$scratch/.github/ci/sweep-aws.sh" <name> <region>
-   "$scratch/.github/ci/sweep-azure.sh" <name> <subscription-id>
+   "$ci/sweep-aws.sh" <name> <region> "$scratch/aws.tsv"
+   "$ci/sweep-azure.sh" <name> <subscription-id>
    ```
 
-   A `LEFT` line is this stack's by exact name, region or resource group;
-   delete it. A `NOTE` line is only a possible match, such as an IAM role,
-   which is global, or a load balancer whose VPC is gone. Find its ID or name
-   in `owned-detail.txt` before touching it, and leave it alone if it isn't
-   there. The sweep exits 1 on any `LEFT` and ignores `NOTE` lines. On AWS,
-   force-delete the secret the sweep notes in its recovery window.
-9. Delete the scratch directory. Its state holds the generated secrets.
-10. Record the run in the recipe README's "Validated" section and in the PR:
-    date, region, the versions, and what was checked.
+   After an RDS cutover, repeat the AWS sweep with
+   `"$scratch/aws-source.tsv"` in place of `"$scratch/aws.tsv"`.
+   Check both inventories for retained backups and snapshots.
+
+   A `LEFT` line makes the sweep exit 1. AWS requires a matching saved
+   identifier in the same account, region and stack. Without an inventory
+   it reports candidates as `NOTE` only. Azure scopes the search to the two
+   stack groups. Review both kinds against `owned-detail.txt` and current
+   ownership before acting. Names can be reused. Leave uncertain matches,
+   retained backups, final snapshots and secrets in recovery alone.
+9. Keep state until the teardown and ownership checks are complete. Retain
+   only the evidence you need under your state retention policy.
+10. Record the date, region, versions, health results, data checks and
+    teardown in the recipe README's “Validated” section and in the PR.

@@ -379,16 +379,16 @@ jobs:
           done
           for c in api frontend titiler worker; do
             d=$(doc "geolens-$c" <<<"$default")
-            [ "$(grep -c 'whenUnsatisfiable: ScheduleAnyway' <<<"$d")" -eq 2 ] && grep -q 'topology.kubernetes.io/zone' <<<"$d" || die "$c lacks the default node and zone spread"
+            { [ "$(grep -c 'whenUnsatisfiable: ScheduleAnyway' <<<"$d")" -eq 2 ] && grep -q 'topology.kubernetes.io/zone' <<<"$d"; } || die "$c lacks the default node and zone spread"
             grep -q 'revisionHistoryLimit: 3' <<<"$d" || die "$c lacks revisionHistoryLimit"
             if [ "$c" != titiler ] && [ "$c" != worker ]; then
               grep -q 'maxUnavailable: 0' <<<"$d" || die "$c does not surge on rollout"
             fi
             if [ "$c" = api ] || [ "$c" = frontend ]; then
-              grep -q 'terminationGracePeriodSeconds: 60' <<<"$d" && grep -q 'command: \["sleep", "10"\]' <<<"$d" || die "$c lacks the grace period or preStop"
+              { grep -q 'terminationGracePeriodSeconds: 60' <<<"$d" && grep -q 'command: \["sleep", "10"\]' <<<"$d"; } || die "$c lacks the grace period or preStop"
             fi
             if [ "$c" = titiler ]; then
-              grep -q 'replicas: 2' <<<"$d" && grep -q 'maxUnavailable: 0' <<<"$d" || die "titiler lacks 2 replicas or surge"
+              { grep -q 'replicas: 2' <<<"$d" && grep -q 'maxUnavailable: 0' <<<"$d"; } || die "titiler lacks 2 replicas or surge"
             fi
           done
           # One render for the opt-ins that do not conflict: both HPAs, the monitors, no api
@@ -410,10 +410,10 @@ jobs:
           ! grep -q 'replicas:' <<<"$(doc geolens-worker <<<"$keda")" || die "the worker keeps spec.replicas under an external autoscaler"
           ! grep -q 'kind: HorizontalPodAutoscaler' <<<"$keda" || die "worker.autoscaling rendered an HPA"
           ! render --set api.autoscaling.enabled=true --set-json 'api.resources=null' >/dev/null 2>&1 || die "an HPA rendered without a CPU request to measure against"
-          grep -q 'kind: ServiceMonitor' <<<"$opt" && grep -q 'kind: PodMonitor' <<<"$opt" || die "serviceMonitor.enabled did not render both monitors"
+          { grep -q 'kind: ServiceMonitor' <<<"$opt" && grep -q 'kind: PodMonitor' <<<"$opt"; } || die "serviceMonitor.enabled did not render both monitors"
           ! grep -q preStop <<<"$(doc geolens-api <<<"$opt")" || die "api.preStopSleepSeconds=0 kept the preStop"
           d=$(doc geolens-frontend <<<"$opt")
-          ! grep -q 'ScheduleAnyway' <<<"$d" && grep -q 'maxSkew: 3' <<<"$d" || die "an explicit spread did not replace the default"
+          { ! grep -q 'ScheduleAnyway' <<<"$d" && grep -q 'maxSkew: 3' <<<"$d"; } || die "an explicit spread did not replace the default"
           # A grace period that does not outlast the preStop sleep plus uvicorn's 30s drain must fail.
           ! render --set api.terminationGracePeriodSeconds=40 >/dev/null 2>&1 || die "api grace 40 with a 10s sleep rendered"
           ! render --set frontend.terminationGracePeriodSeconds=10 >/dev/null 2>&1 || die "frontend grace 10 with a 10s sleep rendered"
@@ -689,40 +689,46 @@ jobs:
         # a previous key without a current one fails at template time, and so
         # does a key against an api image too old to read it.
         run: |
-          base="--set secrets.databaseUrlOverride=postgresql+asyncpg://g:p@db/g --set secrets.jwtSecretKey=0123456789abcdef0123456789abcdef --set secrets.adminUsername=admin --set secrets.adminPassword=chart-ci-only-Passw0rd!"
-          both="--set api.image.tag=1.18.2 --set worker.image.tag=1.18.2"
-          rendered=$(helm template geolens helm/geolens $base $both \
+          jwt=$(openssl rand -hex 32)
+          base=(
+            --set secrets.databaseUrlOverride=postgresql+asyncpg://g:p@db/g
+            --set-string "secrets.jwtSecretKey=$jwt"
+            --set secrets.adminUsername=admin
+            --set 'secrets.adminPassword=chart-ci-only-Passw0rd!'
+          )
+          both=(--set api.image.tag=1.18.2 --set worker.image.tag=1.18.2)
+          rendered=$(helm template geolens helm/geolens "${base[@]}" "${both[@]}" \
             --set secrets.secretEncryptionKey=new-key --set secrets.secretEncryptionKeyPrevious=old-key)
           secret=$(awk '/^kind: Secret$/{f=1} f && /^---$/{exit} f' <<<"$rendered")
           for k in SECRET_ENCRYPTION_KEY SECRET_ENCRYPTION_KEY_PREVIOUS; do
             grep -q "^  $k:" <<<"$secret" || { echo "$k missing from the Secret" >&2; exit 1; }
           done
-          migrate=$(helm template geolens helm/geolens $base $both \
+          migrate=$(helm template geolens helm/geolens "${base[@]}" "${both[@]}" \
             --set secrets.secretEncryptionKey=new-key --set secrets.secretEncryptionKeyPrevious=old-key \
             --show-only templates/migrate-job.yaml)
           for k in SECRET_ENCRYPTION_KEY SECRET_ENCRYPTION_KEY_PREVIOUS; do
             grep -q "name: $k$" <<<"$migrate" || { echo "$k missing from the migrate hook" >&2; exit 1; }
           done
-          if helm template geolens helm/geolens $base $both \
+          if helm template geolens helm/geolens "${base[@]}" "${both[@]}" \
                --set secrets.secretEncryptionKeyPrevious=old-key >/dev/null 2>&1; then
             echo "a previous key without a current key rendered; the backend would refuse to boot" >&2
             exit 1
           fi
-          if helm template geolens helm/geolens $base --set api.image.tag=1.18.1 --set worker.image.tag=1.18.1 \
+          if helm template geolens helm/geolens "${base[@]}" --set api.image.tag=1.18.1 --set worker.image.tag=1.18.1 \
                --set secrets.secretEncryptionKey=new-key >/dev/null 2>&1; then
             echo "secretEncryptionKey rendered against api 1.18.1, which silently ignores it" >&2
             exit 1
           fi
           # The worker reads the same Secret: a new api with an old worker
           # would encrypt with a key the worker does not know.
-          if helm template geolens helm/geolens $base --set api.image.tag=1.18.2 --set worker.image.tag=1.18.1 \
+          if helm template geolens helm/geolens "${base[@]}" --set api.image.tag=1.18.2 --set worker.image.tag=1.18.1 \
                --set secrets.secretEncryptionKey=new-key >/dev/null 2>&1; then
             echo "secretEncryptionKey rendered with worker 1.18.1 behind api 1.18.2" >&2
             exit 1
           fi
           # An install that already carried the key through extraEnv must not
           # get it twice in the migrate container when it adopts the value.
-          overridden=$(helm template geolens helm/geolens $base $both \
+          overridden=$(helm template geolens helm/geolens "${base[@]}" "${both[@]}" \
             --set secrets.secretEncryptionKey=new-key \
             --set-json 'api.extraEnv=[{"name":"SECRET_ENCRYPTION_KEY","value":"from-extra-env"}]' \
             --show-only templates/migrate-job.yaml)
@@ -1085,19 +1091,9 @@ jobs:
 
           smoke "$RUNNER_TEMP/after-upgrade.log"
           forward
-          token=$(curl -sSf -X POST http://127.0.0.1:8081/api/auth/login \
-            --data-urlencode username=ci-admin --data-urlencode 'password=chart-ci-only-Passw0rd!' \
-            | jq -r .access_token)
-          listed=$(curl -sSf -H "Authorization: Bearer $token" http://127.0.0.1:8081/api/datasets/ | jq -r '.datasets[].id')
+          .github/ci/ingest-smoke.sh http://127.0.0.1:8081 ci-admin 'chart-ci-only-Passw0rd!' \
+            "$RUNNER_TEMP/before-upgrade.log"
           unforward
-          for kind in vector raster; do
-            id=$(sed -n "s/^$kind dataset \(.*\) ingested$/\1/p" "$RUNNER_TEMP/before-upgrade.log")
-            if [ -z "$id" ] || ! grep -qx "$id" <<<"$listed"; then
-              echo "the $kind dataset ingested before the upgrade (${id:-none recorded}) is gone after it" >&2
-              exit 1
-            fi
-          done
-          echo "datasets ingested before the upgrade still list after it"
 
       - name: Diagnostics
         if: failure()
@@ -1131,6 +1127,12 @@ jobs:
 
       - name: Guard - the leftover sweeps flag only what the stack owns, and stop on a failed call
         run: bash .github/ci/test-sweeps.sh
+
+      - name: Guard - a failed recipe switch preserves the original state
+        run: bash .github/ci/test-prepare-upgrade.sh
+
+      - name: Guard - upgrade checks read the original features and raster
+        run: bash .github/ci/test-ingest-smoke.sh
 
       - name: terraform fmt
         run: terraform fmt -check -recursive terraform

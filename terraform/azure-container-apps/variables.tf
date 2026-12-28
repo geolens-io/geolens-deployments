@@ -301,7 +301,7 @@ variable "extra_env" {
 
   validation {
     condition     = var.db_sku_name != "B_Standard_B1ms" || !contains(keys(var.extra_env), "UVICORN_MAX_REQUESTS")
-    error_message = "B_Standard_B1ms runs one api process, which would stop at UVICORN_MAX_REQUESTS and take the container with it. Use a larger db_sku_name to set it; see Database connections in the recipe README."
+    error_message = "B_Standard_B1ms runs one api process. Current images ignore UVICORN_MAX_REQUESTS in that mode and older images can stop the only process. Use a larger db_sku_name for multiple processes."
   }
 }
 

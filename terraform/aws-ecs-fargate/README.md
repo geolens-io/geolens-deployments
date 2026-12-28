@@ -566,10 +566,10 @@ the two limits cannot drift apart.
 ### Connections during a deploy
 
 A rolling deploy runs old and new tasks together, doubling the api's database
-connections for its length, so size the class for that peak. RDS Proxy has not
-been tested with GeoLens; the
-[connection budget](../../clouds/README.md#database-connections) explains why
-PgBouncer-based poolers don't work yet.
+connections for its length, so size the class for that peak. The recipe
+connects directly to RDS. See the
+[connection budget and pooler guidance](../../clouds/README.md#database-connections)
+before changing that path. RDS Proxy has not been tested here.
 
 ### Alarms worth setting
 

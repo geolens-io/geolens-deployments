@@ -496,11 +496,9 @@ app defaults, which fit their much higher limits; the
 [connection budget](../../clouds/README.md#database-connections) has the
 formula.
 
-To scale out, move to a larger `db_sku_name`. Flexible Server's built-in
-PgBouncer can't be used with GeoLens yet, because the job queue sets its
-`search_path` through the `options` startup parameter, which PgBouncer rejects.
-This is a GeoLens limitation, tracked in
-[geolens#3213](https://github.com/geolens-io/geolens/issues/3213).
+To scale out, move to a larger `db_sku_name`. This recipe connects directly
+to Flexible Server. See the [pooler guidance](../../clouds/README.md#database-connections)
+before considering Azure's built-in PgBouncer.
 
 ### Uploads and the ingress timeout
 

@@ -88,23 +88,54 @@ to `4 8k`, so set it to `4 16k`.
 
 ## Required values
 
+This example is for a **new installation**. It assumes an existing
+`ReadWriteMany` claim called `shared-staging` in the release namespace,
+writable by the api, worker and TiTiler. Without it the worker cannot read
+a local upload from another pod. If you use S3, configure the bucket and
+credentials [instead of the claim](#storage-and-the-shared-staging-volume).
+The two api replicas and the worker also need the same Redis or Valkey URL
+for shared caches and token-protected imports.
+
+For a new release, choose a name that starts with a letter and contains
+only lowercase letters, digits and hyphens. The base name must leave
+room for the `-frontend` Service suffix. If it exceeds 54 characters,
+set `fullnameOverride` to a short DNS label before installing.
+
+On upgrade, keep the release name, name overrides and claim ownership
+unchanged. Helm upgrades preserve digit-prefixed Service names on clusters
+that already accept them. To preview such a release, use
+`helm template --is-upgrade`. A tool that always renders in install mode
+will reject the name. Check its upgrade options before changing versions.
+
+If the chart created your claim, keep
+`staging.persistence.existingClaim` empty. Setting it to the generated
+claim name removes the claim from the manifest and Helm can delete it.
+Back up the data before changing storage.
+
 The backend refuses to boot without admin credentials, a JWT secret, and a
-database URL. Keep them off the Helm command line: arguments show up in shell
+database URL. Keep them off the Helm command line. Arguments show up in shell
 history, process listings and CI logs. Write them to a file only you can read,
-create a Secret from it, and point the chart at that Secret:
+create a Secret from it and point the chart at that Secret. Use a new file
+and a private directory. Substitute your database URL and shared cache URL,
+including any authentication and TLS settings. URL-encode special characters
+in passwords. Save the generated admin password in your password manager.
 
 ```bash
+umask 077
 cat > /secure/path/geolens.env <<EOF
-DATABASE_URL_OVERRIDE=postgresql+asyncpg://geolens:change-me@postgres.internal:5432/geolens
+DATABASE_URL_OVERRIDE=postgresql+asyncpg://geolens:<database-password>@postgres.internal:5432/geolens
 JWT_SECRET_KEY=$(openssl rand -hex 32)
 GEOLENS_ADMIN_USERNAME=admin
-GEOLENS_ADMIN_PASSWORD=a-strong-unique-password
+GEOLENS_ADMIN_PASSWORD=$(openssl rand -hex 24)Aa1!
 POSTGRES_PASSWORD=unused
+REDIS_URL=redis://<shared-cache-host>:6379/0
 EOF
 kubectl create secret generic geolens-secrets --from-env-file=/secure/path/geolens.env
 
-helm upgrade --install geolens helm/geolens \
+helm install geolens helm/geolens \
   --set secrets.existingSecret=geolens-secrets \
+  --set staging.persistence.enabled=true \
+  --set staging.persistence.existingClaim=shared-staging \
   --set api.publicAppUrl=https://maps.example.com \
   --set api.publicApiUrl=https://maps.example.com/api \
   --set ingress.enabled=true --set ingress.host=maps.example.com
@@ -181,10 +212,10 @@ reads them to ingest, and Titiler reads rasters under it. By default each pod
 gets its own `emptyDir`. Whether that matters depends entirely on the storage
 backend:
 
-- **Use `storage.backend=s3`.** This is the one that matters.
-  `storage.backend=local` keeps stored rasters and exports inside the staging
-  volume, so without persistence they are lost on every pod restart.
-- **`staging.persistence` is then optional.** With s3, an upload is written to
+- **Local storage requires a shared claim.** The claim holds the only copy
+  of stored rasters and exports. Back it up with the database. An `emptyDir`
+  is private to each pod and disappears when Kubernetes removes the pod.
+- **S3 makes `staging.persistence` optional.** With s3, an upload is written to
   the bucket under a relative key and the worker fetches it from there, so the
   api/worker handoff never crosses a filesystem — measured by ingesting vector
   and raster data across pods with no shared volume at all. Enable it (a
@@ -399,11 +430,15 @@ Beyond one api replica:
 - **Set `frontend.trustedProxyCidrs`.** With several frontend pods behind an
   ingress, nginx still needs the proxy hops listed as `TRUSTED_PROXY_CIDRS` to
   see the real client, or the anonymous raster rate limit lands in one bucket.
-- **Shut down gracefully.** The api and frontend sleep in a `preStop` hook
-  before draining, and the chart refuses a `terminationGracePeriodSeconds` that
-  does not outlast the sleep plus the api's 30-second uvicorn drain. The hook
-  runs `sleep`, which both images ship, because the native `preStop.sleep`
-  action needs Kubernetes 1.30 and the chart supports 1.21.
+- **Drain work before a rollout.** The api and frontend spend the first
+  10 seconds of the 60-second grace period in `preStop` so that traffic
+  can move to other pods. The worker gets 35 seconds. In a kind upgrade
+  with GeoLens 1.37.0, the runtime forced the api and worker to stop when
+  their deadlines expired. Those images start the process through a shell
+  that can keep the stop signal from reaching it. Pause new uploads and
+  wait for requests and jobs to finish before replacing pods. The
+  [image fix](https://github.com/geolens-io/geolens/commit/8ff777bfdba86f9bf331ea42fa664710a0c48f2d)
+  came after 1.37.0. Verify shutdown with the images you deploy.
 - **Spread and roll safely.** Components with no `topologySpreadConstraints`
   get a soft node and zone spread, a value you set replaces it, and the api,
   frontend and TiTiler roll with `maxUnavailable: 0`. The reasons are in
@@ -794,11 +829,16 @@ uploaded for a manifest is unclaimed until the manifest is applied. An upload se
 through a dataset's **Re-upload** names the dataset it replaces and, staged on the
 volume, keeps the shorter timeout. A pod still on 1.34.0 cancels an unclaimed upload on
 the volume after the shorter timeout, so finish the rollout before you upload a large
-version 2 batch. A dataset export's `where`
-filter now takes one condition in a stated filter language and answers 400 for anything
-else, with no deprecation window, so check saved export links and scripts first. A table
-registered on 1.35.0, or refreshed on it while its `geom_4326` column is missing, gets
-`geom_4326` as a stored generated column, unless the table already has a plain
+version 2 batch.
+
+Check saved export links and scripts before upgrading. The `where` filter
+accepts a single condition in the
+[1.35 filter language](https://github.com/geolens-io/geolens/blob/v1.35.0/UPGRADING.md?plain=1#L198-L207).
+For example, `population > 1000` works. A function call such as
+`lower(city) = 'york'` returns HTTP 400 immediately.
+
+A table registered on 1.35.0, or refreshed on it while its `geom_4326`
+column is missing, gets `geom_4326` as a stored generated column, unless the table already has a plain
 `geom_4326` or its `geom` is itself generated. 1.34.0 can't add features to such a table
 or change their geometry (attribute edits and deletes still work), so finish upgrading
 every pod before you register or refresh tables. A load from outside GeoLens that names
@@ -828,7 +868,8 @@ configuration export that holds it no longer imports. Once every pod is on
 1.36.0, clear the stored map thumbnails and share images once, because those
 stored before 1.36 don't record their datasets and keep being served after the
 datasets change: run `/app/.venv/bin/python -m app.modules.catalog.maps.clear_unstamped_images`
-in an api pod with `kubectl exec`. Then run `/app/.venv/bin/python -m scripts.repair_restored_bindings` and
+in an api pod with `kubectl exec`. On a single-organization deployment, also run
+`/app/.venv/bin/python -m scripts.repair_restored_bindings` and
 `/app/.venv/bin/python -m app.processing.ingest.gid_uniqueness` once the same way. The first
 binds a table you registered, replaced from a file and restored to its registered
 version on 1.35 or earlier, as registered again. The second flags registered

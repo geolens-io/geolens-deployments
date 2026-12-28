@@ -406,6 +406,29 @@ jobs:
           [ "$(grep -c 'apiVersion: autoscaling/v2$' <<<"$opt")" -eq 2 ] || die "the HPAs are not autoscaling/v2"
           old=$(render --kube-version 1.22.0 --set api.autoscaling.enabled=true)
           grep -q 'apiVersion: autoscaling/v2beta2$' <<<"$old" || die "Kubernetes 1.22 did not get autoscaling/v2beta2"
+          for c in api frontend titiler; do
+            render --set "$c.autoscaling.enabled=true" --set "$c.autoscaling.minReplicas=6" >/dev/null
+            for bad in minReplicas=7 minReplicas=0 maxReplicas=1 maxReplicas=3.5 maxReplicas=2147483648 minReplicas=99999999999999999999; do
+              if err=$(render --set "$c.autoscaling.enabled=true" --set "$c.autoscaling.$bad" 2>&1); then
+                die "$c accepted $bad"
+              fi
+              grep -q "$c.autoscaling needs positive" <<<"$err" || die "unexpected error for $c $bad"
+            done
+          done
+          # A values file can give Helm floats even for whole numbers.
+          hpa_bounds() {
+            render -f - <<<"api: {autoscaling: {enabled: true, minReplicas: $1, maxReplicas: $2}}"
+          }
+          bounds=$(hpa_bounds 1000000 2147483647)
+          grep -q '^  minReplicas: 1000000$' <<<"$bounds" || die "lost the large HPA minimum"
+          grep -q '^  maxReplicas: 2147483647$' <<<"$bounds" || die "lost the int32 HPA maximum"
+          hpa_bounds '"1"' '"2147483647"' >/dev/null
+          for bad in 3.5 2147483648 true '"3.5"'; do
+            if err=$(hpa_bounds 1 "$bad" 2>&1); then
+              die "accepted maxReplicas: $bad from a values file"
+            fi
+            grep -q 'api.autoscaling needs positive' <<<"$err" || die "unexpected error for maxReplicas: $bad"
+          done
           keda=$(render --set worker.autoscaling.enabled=true)
           ! grep -q 'replicas:' <<<"$(doc geolens-worker <<<"$keda")" || die "the worker keeps spec.replicas under an external autoscaler"
           ! grep -q 'kind: HorizontalPodAutoscaler' <<<"$keda" || die "worker.autoscaling rendered an HPA"
@@ -470,6 +493,45 @@ jobs:
           fi
           echo "placement renders per component; the migrate hook takes only the api's node placement"
 
+      - name: Guard - release names fit Services and instance labels stay strings
+        run: |
+          render() { helm template "$1" helm/geolens --set secrets.existingSecret=geolens-secrets "${@:2}"; }
+          boundary=$(printf '%046d' 0 | tr 0 x)
+          good=$(render "$boundary")
+          grep -q "name: $boundary-geolens-frontend$" <<<"$good"
+          reject_name() {
+            if err=$(render "$@" 2>&1); then
+              echo "invalid resource name rendered for $*" >&2
+              exit 1
+            fi
+            grep -q 'fullnameOverride' <<<"$err"
+          }
+          reject_name 123
+          reject_name 123demo
+          for release in "${boundary}x" dotted.name; do
+            reject_name "$release"
+            reject_name "$release" --is-upgrade
+          done
+          numeric=$(render 123 --set fullnameOverride=geo)
+          grep -q 'app.kubernetes.io/instance: "123"$' <<<"$numeric"
+          grep -q 'name: geo-frontend$' <<<"$numeric"
+
+          check_upgrade() {
+            local base=$1 rendered
+            shift
+            rendered=$(render "$@" --is-upgrade --set staging.persistence.enabled=true)
+            grep -A2 '^kind: Service$' <<<"$rendered" | grep -Fx "  name: $base-frontend"
+            grep -A2 '^kind: PersistentVolumeClaim$' <<<"$rendered" | grep -Fx "  name: $base-staging"
+            test "$(grep -c "claimName: $base-staging$" <<<"$rendered")" -eq 3
+          }
+          check_upgrade geo- geolens --set fullnameOverride=geo--
+          check_upgrade 123demo-geolens 123demo
+          check_upgrade geo- geolens --set fullnameOverride=geo--,serviceAccount.create=true,serviceAccount.name=custom
+          reject_name geolens --is-upgrade --set fullnameOverride=geo--,ingress.enabled=true
+          reject_name geolens --is-upgrade --set fullnameOverride=geo--,serviceAccount.create=true
+          ingress=$(render geolens --set ingress.enabled=true --set-string fullnameOverride=true --show-only templates/ingress.yaml)
+          grep -Fxq '  name: "true"' <<<"$ingress"
+
       - name: Guard - operator volumes never collide with the backend scratch volumes
         # An extraVolumes entry named like a chart volume,
         # or a component mount at /tmp or /home/appuser, must not duplicate a
@@ -490,6 +552,13 @@ jobs:
           }
           render() { helm template geolens helm/geolens --set secrets.existingSecret=geolens-secrets "$@"; }
           render | check defaults
+          for name in staging scratch; do
+            if err=$(render --set 'extraVolumes[0].name=scratch' --set "extraVolumes[1].name=$name" 2>&1); then
+              echo "a second $name volume rendered" >&2
+              exit 1
+            fi
+            grep -Fq "extraVolumes duplicates volume \"$name\"" <<<"$err"
+          done
           render --set-json 'extraVolumes=[{"name":"tmp","emptyDir":{}},{"name":"home","emptyDir":{}}]' \
             --set-json 'api.extraVolumeMounts=[{"name":"tmp","mountPath":"/tmp"}]' \
             --set-json 'worker.extraVolumeMounts=[{"name":"home","mountPath":"/home/appuser"}]' \
@@ -586,6 +655,7 @@ jobs:
           rendered=$(helm template geolens helm/geolens \
             --set secrets.existingSecret=geolens-secrets \
             --set storage.backend=s3 --set storage.s3Bucket=geolens \
+            --set titiler.mallocArenaMax=2 \
             --set-json 'titiler.extraEnv=[{"name":"GDAL_VRT_ENABLE_RAWRASTERBAND","value":"YES"},{"name":"MALLOC_ARENA_MAX","value":"4"}]' \
             --set-json 'frontend.extraEnv=[{"name":"API_BASE_URL","value":"https://geo.example.com"}]' \
             --set-json 'api.extraEnv=[{"name":"GEOLENS_API_RUN_MIGRATIONS","value":"true"},{"name":"DATABASE_SSL_CA_CERT","value":"/etc/ssl/db/ca.pem"},{"name":"FORWARDED_ALLOW_IPS","value":"10.42.0.0/16"}]' \
@@ -626,6 +696,8 @@ jobs:
             echo "extraEnv override did not take effect: GDAL_VRT_ENABLE_RAWRASTERBAND='$got', expected 'YES'" >&2
             exit 1
           fi
+          arena=$(awk '/name: MALLOC_ARENA_MAX$/ {getline; print $2}' <<<"$rendered")
+          [ "$arena" = '"4"' ] || { echo "expected one arena override of 4, got $arena" >&2; exit 1; }
           echo "extraEnv overrides render uniquely and win"
 
       - name: Guard - api probes match the image's health endpoints

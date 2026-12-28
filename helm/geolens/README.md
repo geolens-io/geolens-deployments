@@ -489,8 +489,9 @@ triggers:
 ```
 
 Set `worker.autoscaling.enabled=true` while KEDA owns the count. The chart
-renders no HPA for the worker; it only stops writing `replicas`, so a
-`helm upgrade` leaves KEDA's count alone.
+renders no HPA for the worker. During `helm upgrade` it writes back the
+Deployment's live replica count, even zero. Offline `helm template` omits
+`spec.replicas`.
 The worker has no PodDisruptionBudget: at one replica `maxUnavailable: 1`
 permits the eviction anyway, and a worker finishes or releases its jobs inside
 `worker.terminationGracePeriodSeconds`.
@@ -671,7 +672,18 @@ Once jobs drain, scale the matched Deployment to zero. Repeat both queries
 and require zero replicas and no pods, including terminating pods. Check
 for workers outside this release using the same database. Repeat the checks
 after any interruption and keep old workers stopped. A failed hook can
-leave migrations applied.
+leave migrations applied. For a rollback, restore the pre-upgrade database
+and files with the matching images. Keep the worker Deployment at zero
+until you [review restored retention rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
+
+After a successful staging migration and rollout, verify that the worker
+Deployment's pod template points to the intended 1.38 image. With
+`worker.autoscaling.enabled=true`, Helm preserves the zero count while
+KEDA is paused. Scale the verified Deployment to one replica if still at
+zero. Wait for the pod to become Ready and check its running image and
+startup logs. Confirm it consumes `ingest` before resuming autoscaling
+and imports. Resume GitOps only once its configuration matches the new
+release.
 
 ### Upgrades through 1.37
 

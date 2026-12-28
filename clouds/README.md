@@ -86,6 +86,8 @@ Plan a maintenance window if you cannot control which versions serve traffic.
    retrying or restoring. If 0119 fails, 0114 may already have paused
    retention. Keep the original backup and account for all later writes
    before any restore. Never restart old workers on a migrated database.
+   After restoring the pre-upgrade backup, [review retention and queued jobs](#before-starting-workers-after-a-restore)
+   before restarting any 1.37 worker.
 5. After migration, replace every API instance before serving the new web
    app. Have editors reload and check access before resuming work. Verify
    worker versions before restarting imports or replacements. Wait for the
@@ -96,6 +98,27 @@ Plan a maintenance window if you cannot control which versions serve traffic.
 6. Record each component version and post-migration writes. Test a fresh
    sign-in and open OGC, STAC and DCAT links from another network. Verify
    a new backup matches the upgraded database and storage.
+
+## Before starting workers after a restore
+
+Restoring a 1.37 backup undoes the retention pause from migration 0114.
+A queued retention job can delete expired rows as soon as a worker starts.
+Keep all workers stopped. Verify the images and schema match the backup,
+then start the app with access restricted to the operator. Run both
+queries on the restored database.
+
+```sql
+SELECT id, table_name, retention_column, retention_days
+FROM catalog.datasets WHERE retention_column IS NOT NULL;
+SELECT id, queue_name, task_name, status, scheduled_at
+FROM catalog.procrastinate_jobs WHERE status IN ('todo', 'doing') ORDER BY id;
+```
+
+Releases without `retention_column` have no row retention. Otherwise,
+review each rule with the dataset owner in the UI or API.
+Record the column and days before disabling a rule, since disabling it
+clears both. Cancel imports that should not run again under **Admin > Jobs**.
+Start workers only when every remaining rule and job can run safely.
 
 ## Database connections
 

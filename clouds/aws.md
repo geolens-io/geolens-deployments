@@ -38,7 +38,10 @@ supported configuration for this recipe.
 
 A point-in-time restore creates a new endpoint. Stop writes, recover the
 matching S3 objects and update the database URL for the migration task,
-api and worker before resuming traffic. On Terraform-managed stacks, use
+api and worker. For a release rollback, pin the previous GeoLens and
+TiTiler images before running the migration task against the pre-upgrade
+backup. [Review restored retention rules and queued jobs](README.md#before-starting-workers-after-a-restore)
+before starting the worker or resuming traffic. On Terraform-managed stacks, use
 the [RDS cutover procedure](../terraform/aws-ecs-fargate/README.md#backups-and-restore)
 to keep later applies on that endpoint.
 

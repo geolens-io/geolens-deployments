@@ -790,9 +790,11 @@ restored database.
 6. Check the migration log. Match `terraform output -raw database_endpoint`
    to the selected RDS address. Verify the same host in the secret version
    pinned by the app, worker and migrate task definitions without printing
-   the DSN.
-   Move `worker_hold_override.tf` outside the recipe. Restore both saved
-   counts in ECS and resume the scaling policies. Wait for both
+   the DSN. Restrict access to the operator and restore only the app's
+   saved count in ECS. Once the app is healthy, [review restored retention
+   rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
+   Then move `worker_hold_override.tf` outside the recipe, restore the
+   worker count and resume the scaling policies. Wait for both
    services to stabilize, then check
    the task revisions and the original features and tile. Finish the
    [cutover checks](../README.md#rehearsing-a-database-cutover) before

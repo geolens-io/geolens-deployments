@@ -246,6 +246,10 @@ with the stack inputs on every subsequent run. An apply without it could
 revert the database name or plan a replacement. Keep `prevent_destroy`
 until you deliberately retire that database.
 
+Start the app with access limited to the operator. Keep workers stopped
+until you [review restored retention rules and queued jobs](../clouds/README.md#before-starting-workers-after-a-restore).
+Repeat the review if you switch back to the source.
+
 Before reopening writes, verify the running image tags and database
 migration revision against the selected release. Check the new endpoint,
 sign-in and `/api/health`. Test both original datasets using the saved log as

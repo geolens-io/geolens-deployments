@@ -30,8 +30,9 @@ matching blobs and update the database URL for the migration job, api and
 worker. To roll back a release, restore the pre-upgrade data and pin
 the previous GeoLens and TiTiler images before running the migration
 job. The newer job would upgrade the restored database again. Verify
-the schema and restart both apps on the selected images. For
-Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
+the schema and start the frontend app with access restricted to the
+operator. Keep the worker app stopped until you [review restored retention rules and queued jobs](README.md#before-starting-workers-after-a-restore).
+For Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
 to keep later applies on the new endpoint.
 
 Create a Flexible Server on PostgreSQL 15 or newer, naming the database and the
@@ -190,12 +191,23 @@ the grace period, replica size limits and zone redundancy.
 so an upload through the api that takes longer fails; see
 [Uploads and the ingress timeout](../terraform/azure-container-apps/README.md#uploads-and-the-ingress-timeout).
 
-**Database connections.** B1ms allows only 35 usable connections; the formula
-is in [Database connections](README.md#database-connections) and the numbers in
-the [recipe README](../terraform/azure-container-apps/README.md#database-connections).
-Two fully active 1.38 revisions could need 38 slots before operations,
-more than B1ms provides. Avoid overlap or use a larger tier. On B1ms
-run one api process and leave `UVICORN_MAX_REQUESTS` unset.
+**Database connections.** B1ms has 35 usable slots. With the
+[1.38 image defaults](README.md#planning-for-138-unreleased) (unreleased),
+one API process and one ingest worker running one import can use
+`25 + 20 = 45` slots before operations. Choose a larger tier or apply the
+[recipe's B1ms settings](../terraform/azure-container-apps/README.md#database-connections)
+to one replica of each app.
+
+- On the API set `UVICORN_WORKERS=1`, `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0`,
+  `TILE_POOL_MIN_SIZE=1` and `TILE_POOL_MAX_SIZE=1`.
+- On the worker set `WORKER_CONCURRENCY=1`, `DB_POOL_SIZE=1` and `DB_MAX_OVERFLOW=0`.
+
+With those settings, budget 11 API slots and 8 worker slots for 1.38.
+Reserve two more for operations and count other clients and surge replicas.
+Two fully active revisions of both apps need `2 × 19 + 2 = 40` slots
+before other clients. Avoid that overlap on B1ms.
+
+Leave `UVICORN_MAX_REQUESTS` unset on B1ms.
 GeoLens 1.35 and 1.37 ignore it with a single process. Older images could
 stop that process. Choose a larger database tier before increasing
 concurrency. Azure's built-in PgBouncer needs separate validation. See

@@ -722,8 +722,10 @@ this as the sole IP restriction.
    Before starting either app, verify in Azure that only the operator's
    address is allowed.
    [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
-   each stopped app and wait for healthy revisions. Repeat both access
-   checks and verify the running image tags on both apps before testing
+   the frontend app first. Once it is healthy, repeat both access checks
+   and [review restored retention rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
+   Only then start the worker app and wait for a healthy revision.
+   Verify the running image tags on both apps before testing
    the data. In the running api and worker,
    compare just the hostname in `DATABASE_URL_OVERRIDE` with the
    server's FQDN in Azure. Never print the full URL. A manual secret

@@ -20,7 +20,13 @@ fi
 base=$1
 user=$2
 password=$3
-if [ "$password" = - ]; then IFS= read -r password; fi
+if [ "$password" = - ]; then
+  # read returns failure at EOF even when it captured an unterminated line.
+  if ! IFS= read -r password && [ -z "$password" ]; then
+    echo "password required on stdin" >&2
+    exit 2
+  fi
+fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

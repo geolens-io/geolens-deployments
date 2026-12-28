@@ -41,6 +41,7 @@ while [ "$#" -gt 0 ]; do
       fi
       case "$broken" in
         missing-status) echo '{}' ;;
+        invalid-status) echo '{"status":"complete stray"}' ;;
         missing-dataset) echo '{"status":"complete"}' ;;
         invalid-dataset) echo '{"status":"complete","dataset_id":true}' ;;
         *) printf '{"status":"complete","dataset_id":"original-%s"}\n' "${1##*/}" ;;
@@ -99,9 +100,13 @@ for broken in none vector raster catalog duplicate; do
     duplicate) [ "$code" != 0 ]; grep -q 'missing or ambiguous original vector' "$work/result" ;;
   esac
 done
+if [ -s "$calls" ]; then
+  echo 'FAIL: a prior-log check attempted an ingest request' >&2
+  exit 1
+fi
 echo 'PASS: catalog rows alone cannot hide a missing original feature or raster tile'
 
-for broken in none pending upload missing-job invalid-job preview commit poll missing-status missing-dataset invalid-dataset; do
+for broken in none pending upload missing-job invalid-job preview commit poll missing-status invalid-status missing-dataset invalid-dataset; do
   export broken
   : > "$calls"
   code=0
@@ -116,7 +121,7 @@ for broken in none pending upload missing-job invalid-job preview commit poll mi
     upload|missing-job|invalid-job) want=upload ;;
     preview) want='upload preview' ;;
     commit) want='upload preview commit' ;;
-    poll|missing-status|missing-dataset|invalid-dataset) want='upload preview commit poll' ;;
+    poll|missing-status|invalid-status|missing-dataset|invalid-dataset) want='upload preview commit poll' ;;
   esac
   if [ "$code" = 0 ] || grep -q 'dataset .* ingested' "$work/result" ||
       [ "$(paste -sd ' ' "$calls")" != "$want" ]; then

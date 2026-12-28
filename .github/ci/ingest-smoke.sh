@@ -50,22 +50,23 @@ ingest() {
   curl -sSf -X POST "$base/api/ingest/commit/$job" -H "$auth" \
     -H 'Content-Type: application/json' -d "{\"title\": \"smoke $(basename "$file")\"}" > /dev/null || return 1
   for _ in $(seq 1 60); do
-    if ! result=$(curl -sSf "$base/api/jobs/$job" -H "$auth" |
-        jq -er 'select(.status | type == "string" and length > 0) | "\(.status) \((.dataset_id | strings) // "")"'); then
+    if ! result=$(curl -sSf "$base/api/jobs/$job" -H "$auth") ||
+        ! status=$(jq -er '.status | strings' <<< "$result") ||
+        [[ ! $status =~ ^[a-zA-Z0-9_-]+$ ]]; then
       echo "could not read the status of ingest job $job" >&2
       return 1
     fi
-    read -r status dataset <<< "$result"
     case "$status" in
       complete)
-        if [[ ! $dataset =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        if ! dataset=$(jq -er '.dataset_id | strings' <<< "$result") ||
+            [[ ! $dataset =~ ^[a-zA-Z0-9_-]+$ ]]; then
           echo "completed ingest job $job did not return a dataset id" >&2
           return 1
         fi
         echo "$dataset"; return 0 ;;
       failed)
         echo "ingest of $file failed:" >&2
-        curl -sS "$base/api/jobs/$job" -H "$auth" >&2
+        printf '%s\n' "$result" >&2
         return 1
         ;;
     esac

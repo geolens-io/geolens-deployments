@@ -59,12 +59,15 @@ assert_profile_rejected 'tenancy must be known when planning' \
   '-var=extra_secrets={GEOLENS_TENANCY_MODE="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/key-AbCdEf"}'
 assert_profile_rejected 'extra secrets cannot grant access to a master DSN' \
   'extra_secrets cannot reference the migration secret' -var=separate_runtime_role=true \
-  '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-1234-AbCdEf:DATABASE_URL_OVERRIDE::"}'
+  '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-2026101809000012340000000a-AbCdEf:DATABASE_URL_OVERRIDE::"}'
 
 assert_profile_valid 'a null runtime flag keeps the original login' -var=geolens_version=1.36.0 \
   -var-file=<(printf 'separate_runtime_role = null\n')
 assert_profile_valid 'unrelated app credentials remain usable' -var=separate_runtime_role=true \
   '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-openai-AbCdEf"}'
+
+assert_profile_valid 'an unrelated app-db secret remains usable' -var=separate_runtime_role=true \
+  '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-db-AbCdEf"}'
 
 # Token-protected service imports answer 503 without the cache.
 cache_enabled=$(terraform console -no-color -var-file=production.tfvars.example <<< 'var.cache_enabled' 2>&1)

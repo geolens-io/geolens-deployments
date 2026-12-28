@@ -707,7 +707,9 @@ with synthetic data before relying on a backup. Section 3 of the
 covers managed PostgreSQL. The steps below keep Terraform and ECS on the
 restored database.
 
-1. Record both services' desired counts and suspend any scaling policies.
+1. Record the source's image tags and `separate_runtime_role` setting
+   alongside the recovery point. Record both services' desired counts and
+   suspend any scaling policies.
    After draining jobs, set the app and worker counts to zero. Wait for
    both services to stabilize and confirm that no tasks or other writers
    remain. Record the recovery time in UTC. In a real incident, choose a
@@ -749,8 +751,10 @@ restored database.
    Preserve delete markers for objects absent at that point. Compare
    checksums with the backup. An unversioned bucket needs an independent
    copy. Keep the original instance and object versions for rollback.
-4. Save any existing `recovery_override.tf` outside the recipe. In the
-   recovery copy, create or update that file with the restored instance's
+4. Match `separate_runtime_role` and the image tags to the selected backup
+   before planning. For a backup taken before the login switch, set the
+   flag to `false`. Save any existing `recovery_override.tf` outside the
+   recipe. In the recovery copy, create or update it with the restored instance's
    `DBInstanceIdentifier`. If `skip_final_snapshot = false`, choose a
    unique final snapshot name unused in this account and region. Keep
    that name fixed across runs. RDS has no future snapshot name to import,
@@ -852,15 +856,19 @@ and delete markers that match the source. Verify the object checksums.
    override, set `ignore_changes = [engine_version]` and pin a separate,
    unused final snapshot name for the source (`null` when skipping
    snapshots). Keep the override on future runs.
-3. Run `terraform plan -out=rollback.tfplan`. Require exactly one source
-   import if unbound, otherwise none. Keep both counts at zero and reject
+3. Restore the original instance's recorded `separate_runtime_role` setting
+   and image tags before running `terraform plan -out=rollback.tfplan`.
+   Require exactly one source import if unbound, otherwise none.
+   Keep both counts at zero and reject
    any database, bucket or network creation, replacement or deletion.
    Check the source's final snapshot setting as in step 5. Review
    password and storage changes. An endpoint change must update
    all pinned DSNs and task definitions and rerun the migration.
    Run `terraform apply rollback.tfplan` only after review. Move any
-   completed import file out. Verify migration success and repeat step 6
-   against the source before reopening traffic.
+   completed import file out. For a source with separate logins, confirm
+   that the reconciler succeeded against the source endpoint and that the
+   app and worker use `geolens_app`. Verify migration success and repeat
+   step 6 against the source before reopening traffic.
 
 Record who will retire the instance outside Terraform and when. After
 checks pass, verify its `DbiResourceId` and retire it separately. Wait

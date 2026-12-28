@@ -403,7 +403,7 @@ variable "extra_secrets" {
 
   validation {
     condition = !var.separate_runtime_role || alltrue([
-      for arn in values(var.extra_secrets) : !can(regex("^([0-9a-f]+)(-[[:alnum:]]{6})?(:|$)", split(":secret:${var.name}/app-", arn)[1]))
+      for arn in values(var.extra_secrets) : !can(regex("^[0-9a-f]{26}(-[[:alnum:]]{6})?(:|$)", split(":secret:${var.name}/app-", arn)[1]))
     ])
     error_message = "extra_secrets cannot reference the migration secret under <name>/app- when separate_runtime_role is enabled."
   }

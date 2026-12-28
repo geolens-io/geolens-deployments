@@ -74,13 +74,13 @@ GeoLens reaches Cloud Storage through its S3-compatible XML API, so this is an
 provider.
 
 ```bash
-gcloud storage buckets create gs://geolens-uploads --location=us-central1
+gcloud storage buckets create gs://<bucket-name> --location=us-central1
 
-gcloud storage buckets add-iam-policy-binding gs://geolens-uploads \
+gcloud storage buckets add-iam-policy-binding gs://<bucket-name> \
   --member=serviceAccount:<service-account>@<project>.iam.gserviceaccount.com \
   --role=roles/storage.objectAdmin
 
-gcloud storage buckets add-iam-policy-binding gs://geolens-uploads \
+gcloud storage buckets add-iam-policy-binding gs://<bucket-name> \
   --member=serviceAccount:<service-account>@<project>.iam.gserviceaccount.com \
   --role=roles/storage.legacyBucketReader
 
@@ -116,7 +116,7 @@ needs CORS. Save this as `cors.json` and apply it:
 ```
 
 ```bash
-gcloud storage buckets update gs://geolens-uploads --cors-file=cors.json
+gcloud storage buckets update gs://<bucket-name> --cors-file=cors.json
 ```
 
 Set `S3_ENDPOINT=https://storage.googleapis.com` and `S3_REGION=auto`.
@@ -249,7 +249,7 @@ DATABASE_SSL_MODE=require
 
 STORAGE_PROVIDER=s3
 S3_ENDPOINT=https://storage.googleapis.com
-S3_BUCKET=geolens-uploads
+S3_BUCKET=<bucket-name>
 S3_REGION=auto
 S3_ACCESS_KEY_ID=<hmac-access-id>
 S3_SECRET_ACCESS_KEY=<hmac-secret>

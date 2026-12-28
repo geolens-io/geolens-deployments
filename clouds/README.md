@@ -100,13 +100,13 @@ tile pool also caps concurrent uncached tile renders per process, so cutting it
 trades connections for tile throughput. The sandbox query limit follows the
 engine pool: it admits `(DB_POOL_SIZE + DB_MAX_OVERFLOW) / 3` at once.
 
-A transaction-mode pooler is not an option yet. The job queue sets its
-`search_path` through the `options` startup parameter, which PgBouncer rejects,
-so the api and worker fail to start behind PgBouncer-based poolers: Azure's
-built-in PgBouncer, Cloud SQL Managed Connection Pooling and DigitalOcean
-connection pools. RDS Proxy has not been tested.
-[geolens#3213](https://github.com/geolens-io/geolens/issues/3213) tracks
-the fix.
+For an external transaction pooler, set `DB_USE_EXTERNAL_POOLER=true` on
+the api and worker. In GeoLens 1.35 and 1.37 the queue sets its search path
+inside the transaction, leaving it out of the connection startup options.
+The [startup fix](https://github.com/geolens-io/geolens/pull/3276) makes
+that mode possible. Keep a direct connection for schema migrations and
+test the specific service with queued imports and tiles. The recipes use
+direct connections and have not validated a managed pooler.
 
 ## High availability
 
@@ -169,8 +169,11 @@ Beyond the shared storage and cache above:
   range, or client IPs and rate limits all see the balancer.
 - Give the platform a termination grace period longer than
   `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN` for the api and `WORKER_SHUTDOWN_TIMEOUT`
-  for the worker (both default to 30 seconds), or in-flight requests and jobs
-  are killed.
+  for the worker (both default to 30 seconds). On GeoLens 1.37.0, pause new
+  work and let requests and jobs finish before replacing containers. The
+  image commands can prevent the stop signal from reaching either process.
+  The [upstream fix](https://github.com/geolens-io/geolens/commit/8ff777bfdba86f9bf331ea42fa664710a0c48f2d)
+  came after that release.
 - Expect a setting changed in the admin UI to reach other replicas within
   about a minute, as their caches expire.
 

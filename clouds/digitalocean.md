@@ -66,14 +66,14 @@ maintenance. The `db-s-1vcpu-1gb` node above therefore leaves 22, fewer than
 one api process and the worker open at their defaults (27 + 18, see
 [Database connections](README.md#database-connections)). Before the first
 deploy, size the node from the connection budget, or lower `DB_POOL_SIZE`,
-`DB_MAX_OVERFLOW` and `TILE_POOL_MAX_SIZE`. The cluster's connection
-pools can't carry GeoLens yet, for the reason the
-[connection notes](README.md#database-connections) give.
+`DB_MAX_OVERFLOW` and `TILE_POOL_MAX_SIZE`. This guide assumes direct
+connections. Test DigitalOcean's transaction pool with
+[external pooler mode](README.md#database-connections) before using it.
 
 ## Storage: Spaces
 
 ```bash
-doctl spaces create geolens-uploads --region nyc3
+doctl spaces create <space-name> --region nyc3
 ```
 
 Generate a key pair under API, Spaces Keys in the console. The Key becomes
@@ -87,7 +87,7 @@ policy. The console has a form for it, and the S3 API works too:
 ```bash
 aws s3api put-bucket-cors \
   --endpoint-url https://nyc3.digitaloceanspaces.com \
-  --bucket geolens-uploads \
+  --bucket <space-name> \
   --cors-configuration '{
     "CORSRules": [
       {
@@ -184,7 +184,7 @@ DATABASE_SSL_MODE=require
 
 STORAGE_PROVIDER=s3
 S3_ENDPOINT=https://nyc3.digitaloceanspaces.com
-S3_BUCKET=geolens-uploads
+S3_BUCKET=<space-name>
 S3_REGION=nyc3
 S3_ACCESS_KEY_ID=<spaces-key>
 S3_SECRET_ACCESS_KEY=<spaces-secret>

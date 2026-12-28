@@ -25,16 +25,19 @@ the schema and restart both apps on the selected images. For
 Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
 to keep later applies on the new endpoint.
 
-Create a Flexible Server on PostgreSQL 15 or newer, naming the database and the
-administrator login as you go. A server carries a `postgres` database and
-whatever administrator you asked for, so the `geolens` database in the DSN
-below has to be created explicitly, either here or with
-`az postgres flexible-server db create` afterwards.
+Use PostgreSQL 17 for the separate-login procedure below, as the Terraform
+recipe does. On an existing PostgreSQL 15 server, plan an upgrade before
+switching logins. The scripts use [role membership options](https://www.postgresql.org/docs/16/sql-grant.html)
+introduced in PostgreSQL 16.
+
+Create the `geolens` database with the server or run
+`az postgres flexible-server db create` afterwards. The default `postgres`
+database is separate from the database in the GeoLens DSN.
 
 ```bash
 az postgres flexible-server create \
   --resource-group <resource-group> --name <server> \
-  --version 15 --database-name geolens \
+  --version 17 --database-name geolens \
   --admin-user geolens --admin-password "$DB_PASSWORD"
 ```
 

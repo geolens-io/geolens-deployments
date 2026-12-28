@@ -743,15 +743,17 @@ this as the sole IP restriction.
    `SECRETS_REVISION` on the migrate job and both apps. Review the plan
    for these changes and a new migration run. Before applying, check
    the planned image tags for the migrate job, frontend, api, worker
-   and TiTiler against the selected versions. Apply the reviewed plan
+   and TiTiler against the selected versions. With separate logins, also
+   check the backup image tag and the init container's database host. Apply the reviewed plan
    with `terraform apply cutover.tfplan`.
 6. Confirm that `terraform output -raw database_fqdn` names the restored
    server. Confirm that the migrate job ran successfully with the expected
    image tag and that the migration revision matches the selected release.
    If a newer migration touched the rollback target, isolate that server
    and restore a fresh copy from the untouched pre-upgrade backup.
-   Before starting either app, verify in Azure that only the operator's
-   address is allowed.
+   With separate logins, confirm that the role reconciler succeeded against
+   the selected server. Before starting either app, verify in Azure that
+   only the operator's address is allowed.
    [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
    each stopped app and wait for healthy revisions. Repeat both access
    checks and verify the running image tags on both apps before testing
@@ -773,7 +775,8 @@ preserve both databases and the files. Reconcile those writes and their
 files before switching back.
 
 1. Verify the original server's ID (`$source`) and FQDN in Azure. Restore
-   the version pins and settings that match its migration revision.
+   the version pins and `separate_runtime_role` setting recorded for that
+   server before planning the return.
    Keep the ingress restriction and `prevent_destroy` in place. Set
    `name` in `recovery_override.tf` to its original name
    (`${source##*/}` in Bash).

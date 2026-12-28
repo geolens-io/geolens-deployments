@@ -603,6 +603,23 @@ and section 3 of the [GeoLens runbook](https://github.com/geolens-io/geolens/blo
 for managed PostgreSQL. Keep the original server until you've tested the
 new revisions.
 
+Before draining the disposable stack, restrict frontend access to the
+operator. A cutover apply can undo a rule set in the Azure portal.
+In the private, initialized recovery copy, edit the existing `ingress`
+block of `azurerm_container_app.app` in `containerapps.tf`. Keep the port,
+traffic weights and other settings intact. A partial override would
+replace the whole block. Use a single
+[`ip_security_restriction`](https://learn.microsoft.com/en-us/azure/container-apps/ip-restrictions)
+with `name = "recovery"`, `action = "Allow"` and `ip_address_range` set
+to the operator's dedicated public IPv4 address as a `/32`. Don't use a
+shared egress address or proxy.
+
+Review and apply a separate Terraform plan that changes only this rule.
+Confirm that `/api/health` returns 200 from the operator's address and
+that ingress denies the same request from another public address.
+Stop if either check fails. Every cutover and rollback plan must keep
+this as the sole IP restriction.
+
 1. Drain uploads and jobs so that the staging share holds no in-flight
    work. [Stop both Container Apps](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/stop?view=rest-resource-manager-containerapps-2025-01-01)
    and wait until each reports `Stopped`. Pause any other writers. Take a
@@ -666,18 +683,21 @@ new revisions.
    with `terraform apply cutover.tfplan`.
 6. Confirm that the migration succeeded and
    `terraform output -raw database_fqdn` names the restored server.
+   Before starting either app, verify in Azure that only the operator's
+   address is allowed.
    [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
-   each stopped app and wait for healthy revisions. In the running api and
-   worker, compare just the hostname in `DATABASE_URL_OVERRIDE` with the
+   each stopped app and wait for healthy revisions. Repeat both access
+   checks before testing the data. In the running api and worker,
+   compare just the hostname in `DATABASE_URL_OVERRIDE` with the
    server's FQDN in Azure. Never print the full URL. A manual secret
    edit leaves Terraform and possibly running replicas on the old
    endpoint. Run the
    [cutover checks](../README.md#rehearsing-a-database-cutover)
-   before reopening traffic.
+   from the operator's address.
 
 To switch back after an interrupted import or failed check on the
-disposable stack, keep ingress closed and other writers paused. If you
-started the apps, drain and stop them again as in step 1. Confirm both
+disposable stack, keep the ingress rule in place and other writers paused.
+If you started the apps, drain and stop them again as in step 1. Confirm both
 report `Stopped` and wait for any migration to finish. If the restored
 server accepted writes, including test uploads,
 preserve both databases and the files. Reconcile those writes and their
@@ -698,6 +718,10 @@ files before switching back.
    changed blobs to match it and check their hashes and the staging share.
    Make a fresh plan and repeat steps 5 and 6 against the original FQDN.
    If the endpoint never changed, the apps and job may need no update.
+
+Only after all checks pass on the selected server, restore the previous
+ingress policy in the recovery copy. Review and apply a separate plan
+that changes only ingress, then resume other writers.
 
 Azure keeps billing for the server outside Terraform state (the original
 after cutover or the restored copy after rollback). Once checks pass
@@ -781,7 +805,7 @@ handed its URL to the api and worker, and the migrate job ran 0082 and 0083.
 served vector and raster tiles. A Sentinel-2 item from Earth Search,
 registered by reference through `/api/services/stac/import`, served a raster
 tile through the edge, and the api logged titiler's reads on
-`/internal/raster-relay/`. The destroy took the four runs Teardown describes.
+`/internal/raster-relay/`. The destroy took four runs.
 
 Upgraded in place on 2026-10-18 in westus3: this recipe applied GeoLens 1.25.1
 with the defaults, cache off, then 1.26.0 over it, and the stack was
@@ -808,8 +832,7 @@ on the baseline still served their collection items and raster tile, and
 `.github/ci/ingest-smoke.sh` passed before and after. A forced failover
 (`az postgres flexible-server restart --failover Forced`) swapped the zones
 with about a minute of failed health checks, and a plan afterwards proposed
-no changes. The destroy took the four runs Teardown describes, and the sweep
-found nothing left.
+no changes. The destroy took four runs, and the sweep found nothing left.
 
 On 2026-10-20 in westus3, the previous recipe applied GeoLens 1.26.0 with the
 defaults (`B_Standard_B1ms`), and this one was applied over it. Both apps and
@@ -824,11 +847,11 @@ the Managed Redis instance and an HTTP scale rule at 50 concurrent requests,
 with health at 200 throughout. Moving to `GP_Standard_D2ds_v5` restarted the
 server, and GeoLens was unavailable for about five minutes. Turning on
 `zone_redundancy_enabled` replaced the environment, both apps, the migrate job
-and the staging mount, and the deletes took the four runs Teardown describes.
+and the staging mount. The deletes took four runs.
 The new environment reported zone redundancy, the datasets ingested before the
 upgrade still served, and the smoke test passed. A plan of this recipe against
-the stack afterwards proposed no changes. The destroy took the four runs
-Teardown describes, and the sweep found nothing left.
+the stack afterwards proposed no changes. The destroy took four runs, and
+the sweep found nothing left.
 
 On 2026-10-22 in westus, the previous recipe applied GeoLens 1.26.0 with the
 defaults (`B_Standard_B1ms`), and this one was applied over it. Only the app
@@ -839,8 +862,8 @@ seconds apart, until the new revision took all traffic, and the next plan
 proposed no changes. The baseline datasets still served their collection items
 and raster tile, and `.github/ci/ingest-smoke.sh` passed again. The server's
 `active_connections` metric, which counts Azure's own sessions too, peaked at
-26 during the rollout and the smoke test. The destroy took the four runs
-Teardown describes, and the sweep found nothing left. That morning westus3
+26 during the rollout and the smoke test. The destroy took four runs, and
+the sweep found nothing left. That morning westus3
 refused to create the B1ms server (`SkuNotAvailable`), although Azure lists the
 SKU there.
 
@@ -857,8 +880,8 @@ started as the apps began rolling and passed, and a second run while the
 the Log Analytics workspace showed. The baseline vector and raster tile still
 served, a further smoke passed, and a group probe returned 200 `restricted` to
 a member and 404 to a non-member and to an anonymous caller. The destroy took
-the four runs Teardown describes (the first three stop on the azurerm
-Content-Type delete errors), and the sweep found nothing left.
+four runs. The first three stopped on AzureRM Content-Type delete errors.
+The sweep found nothing left.
 
 On 2026-11-07 in westus, with the cache off, this recipe applied GeoLens 1.27.1
 (8 minutes 59 seconds) and was then upgraded in place to 1.30.0 on the same
@@ -872,9 +895,9 @@ and an OGC items request every 5 seconds (508 requests) all answered 200. An
 passed. Migrations 0095 to 0102 ran, as the Log Analytics workspace showed. The
 baseline vector and raster tile still served, a further smoke passed, a dataset
 set to `restricted` answered 200 to the admin and 404 to an anonymous caller,
-and a plan afterwards proposed no changes. The destroy took the four runs
-Teardown describes (the third sat on the environment for about 25 minutes), and
-the sweep found nothing left.
+and a plan afterwards proposed no changes. The destroy took four runs.
+The third waited about 25 minutes for the environment. The sweep found
+nothing left.
 
 westus3 refused the `B_Standard_B1ms` Flexible Server with `SkuNotAvailable`
 about 5 minutes into the apply, although `az postgres flexible-server
@@ -924,5 +947,5 @@ After activation, both pairs of datasets served, the exported point names
 and coordinates matched, and a new upload passed. The follow-up plan
 showed no changes. After retiring the source, one destroy removed all
 24 managed resources in 23 minutes 53 seconds. The sweep found nothing left.
-The trial covered the switch to the restored server. It did not exercise
-reverting the bindings after a partial import.
+The trial covered the switch to the restored server. It did not test the
+operator-only ingress rule or reverting the bindings after a partial import.

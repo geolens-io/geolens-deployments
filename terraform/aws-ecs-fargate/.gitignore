@@ -7,4 +7,7 @@ crash.log
 *.tfvars
 !terraform.tfvars.example
 backend.tf
+recovery_override.tf
+recovery_import.tf
+worker_hold_override.tf
 *.backend.hcl

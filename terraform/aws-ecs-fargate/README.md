@@ -415,7 +415,15 @@ GROUP BY tenant_id, lower(email) HAVING count(*) > 1;
 
 No rows means 0113 won't stop. For each row, decide which account keeps the name and change the others: an email on the admin Users page, a user name with SQL; GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.37.0/UPGRADING.md#accounts-whose-names-differ-only-in-case) has the statements. If 0113 stops anyway, the migrate task exits nonzero and `terraform apply` stops before the services roll, so the tasks on the previous release keep serving. The task's log, in the `/ecs/<cluster>-migrate` group, lists the accounts. Fix them as above, then apply again. Migrations only move forward, so roll back from the pre-upgrade backup, not with a downgrade.
 
-The recipe's `titiler_version` default stays at 2.2.1, and the recipe sets `MALLOC_ARENA_MAX` on that sidecar itself. `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
+The defaults are GeoLens 1.37.0 and TiTiler 2.5.1. Update
+`geolens_version` and `titiler_version` together if your inputs pin them.
+The recipe no longer sets `MALLOC_ARENA_MAX` on TiTiler. Check any custom
+container definitions for a leftover cap of 2.
+
+Pause new work and [drain requests and jobs](../../clouds/README.md#before-running-more-than-one-replica)
+before replacing 1.37.0 containers. The api and worker can miss the stop signal.
+
+`AWS_USE_INSTANCE_PROFILE` is for a single EC2 host. The task role already supplies S3 credentials, so leave it unset.
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
 
@@ -447,7 +455,7 @@ a failed run never reads as done; it uses `false` rather than `exit` so a
 pasted copy doesn't close your shell.
 
 That example is the lockout recovery from section 12 of the GeoLens
-[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md). Its
+[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.37.0/RUNBOOK.md). Its
 single-use link lands in the migrate log group, which keeps it for 14 days;
 the link expires 10 minutes after it is printed. For the section 11 key
 rotation, the command is
@@ -487,6 +495,8 @@ fails on any of them (`reserved_env` in `variables.tf` has the full list):
 
 - The secrets the recipe generates: `DATABASE_URL_OVERRIDE`, `JWT_SECRET_KEY`,
   `SECRET_ENCRYPTION_KEY` and the two `GEOLENS_ADMIN_*` values.
+- `WORKER_CONCURRENCY` comes from `worker_concurrency`. If you previously
+  set it in either map, move the value to that input before upgrading.
 - Its own wiring: `EXTRA_SECRETS_REVISION`, `GEOLENS_BOOTSTRAP_B64`,
   `GEOLENS_API_RUN_MIGRATIONS`, `WORKER_SHUTDOWN_TIMEOUT` and the api-only
   `PROMETHEUS_MULTIPROC_DIR`.
@@ -511,7 +521,7 @@ no longer makes them unreadable. Adding it to a running stack is safe: the app
 still falls back to the JWT-derived key for anything written before. Do not
 replace `random_bytes.secret_encryption_key` to rotate it; that strands what it
 encrypted. Follow section 11 of the GeoLens
-[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md)
+[RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.37.0/RUNBOOK.md)
 instead, running its script as described in
 [Running one-off commands](#running-one-off-commands).
 
@@ -542,16 +552,14 @@ the two limits cannot drift apart.
   `worker_concurrency` job slots. Jobs are safe to share between workers. The
   count is fixed: CPU does not track queue depth, so scale on
   `catalog.procrastinate_jobs` depth outside this recipe if you need that.
-- `app_task` and `worker_task` set Fargate CPU units and memory. The worker
-  default is 4 GB because GDAL ingestion of large rasters needs it.
+- `app_task` and `worker_task` take a [supported Fargate pair](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-cpu-memory-error.html)
+  of CPU units and MiB. The worker defaults to 4 GiB for large raster imports.
 - `db_high_availability` runs RDS Multi-AZ: a synchronous standby in a second
   zone and automatic failover, for about twice the instance cost. Connections
   drop during a failover, so requests in flight fail. It is off by default.
-- `db_instance_class` sizes the database. A `db.t4g.micro` allows roughly 100
-  connections and each api task is tuned for a budget of about 70, so raising
-  `app_desired_count` or `app_autoscaling.max` past two, or the uvicorn worker
-  count (`UVICORN_WORKERS`, 2, overridable through `extra_env`), needs a
-  larger class.
+- `db_instance_class` sizes the database. Check the [connection
+  budget](#connections-during-a-deploy) before adding even a second app
+  task or increasing `UVICORN_WORKERS`.
 - `db_allocated_storage_gb` is the initial encrypted RDS storage, and
   `db_max_allocated_storage_gb` (default 100) lets RDS grow it up to that
   ceiling, which RDS requires to be at least 10% above the initial size. RDS
@@ -572,11 +580,19 @@ the two limits cannot drift apart.
 
 ### Connections during a deploy
 
-A rolling deploy runs old and new tasks together, doubling the api's database
-connections for its length, so size the class for that peak. The recipe
-connects directly to RDS. See the
-[connection budget and pooler guidance](../../clouds/README.md#database-connections)
-before changing that path. RDS Proxy has not been tested here.
+The recipe runs two api processes per app task. At the
+[default pool sizes](../../clouds/README.md#database-connections), each
+can open 27 database connections and each worker task can open 18.
+One app and one worker can reach 72. Two app tasks and one worker can
+reach 126. If both services overlap their replacements, even the initial
+one-of-each configuration can reach 144.
+
+Use `SHOW max_connections` on the target instance. Reserve capacity for
+migrations and administration, and size for the maximum task counts during
+a rollout. The PostgreSQL 17 `db.t4g.micro` in the restore rehearsal
+reported 79 connections, leaving little room even at 72. Reduce the
+pools in `extra_env` or use a larger instance
+before a busy rollout. RDS Proxy has not been validated here.
 
 ### Alarms worth setting
 
@@ -638,25 +654,162 @@ exact-time erasure promise. A delete in a versioned bucket creates a delete
 marker and leaves prior data versions until lifecycle removes them. The
 current S3 objects do not expire automatically.
 
-Before real data is stored, rehearse a restore in a temporary,
-organization-specific stack:
+Rehearse the [cutover and rollback](../README.md#rehearsing-a-database-cutover)
+with synthetic data before relying on a backup. Section 3 of the
+[GeoLens runbook](https://github.com/geolens-io/geolens/blob/v1.37.0/RUNBOOK.md)
+covers managed PostgreSQL. The steps below keep Terraform and ECS on the
+restored database.
 
-1. Upload a synthetic dataset, wait for worker ingestion, and verify its
-   metadata, features and raster tiles.
-2. Restore a database recovery point to a new RDS endpoint and recover the
-   corresponding S3 objects or versions. RDS recovery creates a new endpoint;
-   keep the source stack available until verification is complete.
-3. Follow section 3 of the GeoLens [RUNBOOK](https://github.com/geolens-io/geolens/blob/v1.35.0/RUNBOOK.md)
-   for managed PostgreSQL restore steps. Verify `/api/health`, sign-in,
-   collection items and raster rendering, and record the recovery point,
-   endpoint change, object versions and elapsed time.
-4. Test a data export into a clean GeoLens instance.
-   Confirm the exact data and application state it carries; an object bucket
-   and database snapshot alone are not a complete export.
+1. Record both services' desired counts and suspend any scaling policies.
+   After draining jobs, set the app and worker counts to zero. Wait for
+   both services to stabilize and confirm that no tasks or other writers
+   remain. Record the recovery time in UTC. In a real incident, choose a
+   point before the loss and account for every later write.
 
-Do not put real data on a stack until an operator has recorded a successful
-restore and export rehearsal for this profile. The production profile itself
-has not been applied to AWS yet.
+   Before changing the binding, save the source inventory in the private
+   `$scratch` directory from the [validation procedure](../README.md#validating-a-recipe-change).
+   Use its reviewed `$ci` scripts. From RDS, record the source's
+   `DBInstanceIdentifier` as `source`, its `DbiResourceId` as
+   `source_resource_id` and its endpoint. Stop if the filter fails or
+   the resource ID doesn't match. The JSON contains secrets.
+
+   ```bash
+   set -eo pipefail
+   terraform show -json | jq -er -f "$ci/aws-inventory.jq" > "$scratch/aws-source.tsv"
+   grep -Fqx $'aws_db_instance\t'"${source_resource_id:?}" "$scratch/aws-source.tsv"
+   ```
+
+2. Wait until RDS reports a `LatestRestorableTime` at or after that time.
+   [Restore into a new instance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html)
+   in the same private DB subnet group with the data security group.
+   Match the source's class, encryption, availability and retention
+   settings. For the single-AZ trial, use the following with the source
+   identifier, new identifier, UTC point, subnet group and security group
+   taken from your private inventory.
+
+   ```bash
+   aws rds restore-db-instance-to-point-in-time \
+     --source-db-instance-identifier "$source" \
+     --target-db-instance-identifier "$restored" --restore-time "$point" \
+     --db-instance-class db.t4g.micro --storage-type gp3 \
+     --db-subnet-group-name "$subnet_group" --vpc-security-group-ids "$data_sg" \
+     --no-publicly-accessible --no-multi-az
+   aws rds wait db-instance-available --db-instance-identifier "$restored"
+   ```
+
+3. Record the new endpoint and `DbiResourceId`. Verify the network and
+   extensions. Restore matching object versions under their original keys.
+   Preserve delete markers for objects absent at that point. Compare
+   checksums with the backup. An unversioned bucket needs an independent
+   copy. Keep the original instance and object versions for rollback.
+4. Save any existing `recovery_override.tf` outside the recipe. In the
+   recovery copy, set `identifier` in that file to the restored instance's
+   `DBInstanceIdentifier`. For a first recovery, create the file as follows.
+
+   ```hcl
+   resource "aws_db_instance" "this" {
+     identifier_prefix = null
+     identifier        = "<restored-identifier>"
+
+     lifecycle {
+       prevent_destroy = true
+     }
+   }
+   ```
+
+   In a separate `recovery_import.tf`, use the same new identifier.
+   The standalone `terraform import` command can fail to resolve the
+   KMS key lookup in `iam.tf`. An import block lets the normal plan
+   resolve it and show the import alongside the endpoint changes.
+
+   ```hcl
+   import {
+     to = aws_db_instance.this
+     id = "<restored-identifier>"
+   }
+   ```
+
+   Terraform ignores the app service's live count but reconciles the
+   worker count. Keep the worker stopped through the cutover with this
+   temporary `worker_hold_override.tf` in the same directory.
+
+   ```hcl
+   resource "aws_ecs_service" "worker" {
+     desired_count = 0
+   }
+   ```
+
+   After backing up the state, check that the dry run selects only
+   the original DB. Remove that binding and plan the import.
+
+   ```bash
+   terraform state rm -dry-run aws_db_instance.this
+   terraform state rm aws_db_instance.this
+   terraform plan -out=cutover.tfplan
+   ```
+
+5. Require one import of the restored instance. Stop if the plan would
+   create, replace or delete a database, bucket or network. Verify any
+   password and storage autoscaling changes on the restored instance.
+   Both services must stay at zero until you resume them.
+   The new endpoint must update the Secrets Manager version, replace
+   the three task definitions and rerun the migration before the
+   services roll. Apply only the reviewed plan with
+   `terraform apply cutover.tfplan`. Confirm the migration exited zero.
+   Move `recovery_import.tf` outside the recipe once the import succeeds.
+   Keep `recovery_override.tf` in place.
+6. Check the migration log. Match `terraform output -raw database_endpoint`
+   to the selected RDS address. Verify the same host in the secret version
+   pinned by the app, worker and migrate task definitions without printing
+   the DSN.
+   Move `worker_hold_override.tf` outside the recipe. Restore both saved
+   counts in ECS and resume the scaling policies. Wait for both
+   services to stabilize, then check
+   the task revisions and the original features and tile. Finish the
+   [cutover checks](../README.md#rehearsing-a-database-cutover) before
+   releasing traffic or retiring either instance.
+
+### Returning to the source
+
+If the import stops partway or checks fail before traffic opens, keep
+ingress closed. Repeat step 1's shutdown, wait for any migration to finish
+and put `worker_hold_override.tf` back if you moved it. Switch back only
+if the source is healthy and no new writes would be lost. If the restore
+accepted writes, including test uploads, preserve both databases and
+reconcile the writes and their files first. Restore the object versions
+and delete markers that match the source. Verify the object checksums.
+
+1. Back up the current state. Use `terraform state list` and, if bound,
+   `terraform state show aws_db_instance.this` to compare `resource_id`
+   with the recorded RDS IDs. If it still points to the source, leave
+   the binding alone. If it points to the restored instance, repeat only
+   the dry run and removal in step 4 for that binding. Stop on any
+   unexpected ID. Never replace the current state with the old backup.
+2. Move `recovery_import.tf` outside the recipe if still present. Restore
+   the previous `recovery_override.tf` or remove the new one if none existed.
+   If the address is now unbound, use step 4's import block with the source
+   `DBInstanceIdentifier`. Make sure the override pins that same identifier,
+   creating it as in step 4 if needed. Keep it on future runs.
+3. Run `terraform plan -out=rollback.tfplan`. Require exactly one source
+   import if unbound, otherwise none. Keep both counts at zero and reject
+   any database, bucket or network creation, replacement or deletion.
+   Review password and storage changes. An endpoint change must update
+   the pinned secret and task definitions and rerun the migration.
+   Run `terraform apply rollback.tfplan` only after review. Move any
+   completed import file out. Verify migration success and repeat step 6
+   against the source before reopening traffic.
+
+Record who will retire the instance outside Terraform and when. After
+checks pass, verify its `DbiResourceId` and retire it separately. Wait
+until RDS releases the shared subnet and security groups before destroying
+the stack. If you need to keep that instance, keep the whole stack and
+state. Follow the [sweep procedure](../README.md#validating-a-recipe-change)
+for both inventories. After rollback, also check the restored instance by
+its recorded ID since neither inventory may include it.
+
+The production profile still needs its own restore and export rehearsal
+before it holds real data. Import the export into a clean installation
+and check which data and application settings it carries.
 
 ### Retention and deletion
 
@@ -682,6 +835,10 @@ versions, support exports and any copies held outside this stack. Record each
 deletion.
 
 ## Teardown
+
+After a database cutover, use the recovery directory and follow the
+[cutover checklist](../README.md#rehearsing-a-database-cutover) before
+removing `prevent_destroy`. Keep the name in `recovery_override.tf`.
 
 ```sh
 terraform destroy
@@ -857,3 +1014,27 @@ and one with a function call answered 400. A plan afterwards proposed no
 changes. The stack was destroyed in one run (47 resources); the sweep found
 nothing left but the app secret in its recovery window, which a force delete
 then removed.
+
+On 2026-12-27 in us-east-1, a disposable ARM64 trial stack with Valkey
+and S3 versioning upgraded from GeoLens 1.35.0 to 1.37.0 and TiTiler 2.2.1
+to 2.5.1. The 0113 preflight found no conflicts. Migrations 0109 through
+0113 and the three 1.36 maintenance commands completed. The apply took
+194 seconds. All 33 health checks during and after the upgrade returned
+200. The load balancer first served 1.37.0 after 170 seconds. Both original
+features and the raster tile still served. Fresh ingestion passed, and a
+plan using the new defaults showed no changes.
+
+With both services paused, RDS restored the database to 20:02:22 UTC
+on a new private instance. The restore took 11 minutes 8 seconds from
+the API request. All 12 objects restored from S3 versions matched their
+checksums. An import block rebound the database, and the cutover apply
+took 277 seconds. Terraform brought the worker back during that apply.
+A separate plan against the paused state confirmed that the temporary
+worker override keeps its desired count at zero. Both pairs of datasets
+served after the switch, the exported point names and coordinates matched,
+and a new upload passed. The follow-up plan showed no changes.
+
+After verification, the source instance was retired and one destroy
+removed all 48 managed resources in 7 minutes 46 seconds. An automated
+RDS snapshot in the first sweep disappeared on its own. The second
+sweep found only the app secret in its seven-day recovery window.

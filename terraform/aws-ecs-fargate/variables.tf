@@ -36,13 +36,13 @@ variable "region" {
 variable "geolens_version" {
   description = "GeoLens release tag for the api, worker and frontend images."
   type        = string
-  default     = "1.35.0"
+  default     = "1.37.0"
 }
 
 variable "titiler_version" {
   description = "Tag for ghcr.io/developmentseed/titiler."
   type        = string
-  default     = "2.2.1"
+  default     = "2.5.1"
 }
 
 variable "cpu_architecture" {
@@ -117,8 +117,8 @@ variable "public_app_url" {
       !var.production_profile || (
         var.acm_certificate_arn != "" &&
         startswith(var.public_app_url, "https://") &&
-        can(regex("^https://[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$", trimsuffix(var.public_app_url, "/"))) &&
-        strcontains(var.public_app_url, ".")
+        can(regex("^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", trimsuffix(var.public_app_url, "/"))) &&
+        length(trimprefix(trimsuffix(var.public_app_url, "/"), "https://")) <= 253
       )
     )
     error_message = "With acm_certificate_arn set, public_app_url must be HTTPS; production_profile also requires a public hostname without a path and a certificate ARN."
@@ -265,16 +265,41 @@ variable "db_max_allocated_storage_gb" {
   }
 }
 
+locals {
+  # ECS rejects a mismatched pair only when registering the task definition.
+  # https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-cpu-memory-error.html
+  fargate_memory_mib = {
+    256   = [512, 1024, 2048]
+    512   = range(1024, 4097, 1024)
+    1024  = range(2048, 8193, 1024)
+    2048  = range(4096, 16385, 1024)
+    4096  = range(8192, 30721, 1024)
+    8192  = range(16384, 61441, 4096)
+    16384 = range(32768, 122881, 8192)
+    32768 = [61440, 122880, 249856]
+  }
+}
+
 variable "app_task" {
   description = "Fargate CPU units and memory (MiB) for the app task: frontend, api and titiler together."
   type        = object({ cpu = number, memory = number })
   default     = { cpu = 1024, memory = 3072 }
+
+  validation {
+    condition     = try(contains(local.fargate_memory_mib[var.app_task.cpu], var.app_task.memory), false)
+    error_message = "app_task must use a supported Fargate CPU and memory pair (CPU units and MiB)."
+  }
 }
 
 variable "worker_task" {
   description = "Fargate CPU units and memory (MiB) for the worker task. GDAL ingestion is memory hungry."
   type        = object({ cpu = number, memory = number })
   default     = { cpu = 1024, memory = 4096 }
+
+  validation {
+    condition     = try(contains(local.fargate_memory_mib[var.worker_task.cpu], var.worker_task.memory), false)
+    error_message = "worker_task must use a supported Fargate CPU and memory pair (CPU units and MiB)."
+  }
 }
 
 variable "worker_ephemeral_storage_gb" {
@@ -325,7 +350,7 @@ locals {
   reserved_env = [
     "DATABASE_URL_OVERRIDE", "GEOLENS_ADMIN_PASSWORD", "GEOLENS_ADMIN_USERNAME", "JWT_SECRET_KEY", "SECRET_ENCRYPTION_KEY",
     "EXTRA_SECRETS_REVISION", "GEOLENS_API_RUN_MIGRATIONS", "GEOLENS_BOOTSTRAP_B64",
-    "PROMETHEUS_MULTIPROC_DIR", "PUBLIC_API_URL", "PUBLIC_APP_URL", "UPLOAD_MAX_SIZE_MB", "WORKER_SHUTDOWN_TIMEOUT",
+    "PROMETHEUS_MULTIPROC_DIR", "PUBLIC_API_URL", "PUBLIC_APP_URL", "UPLOAD_MAX_SIZE_MB", "WORKER_CONCURRENCY", "WORKER_SHUTDOWN_TIMEOUT",
     "AWS_ACCESS_KEY_ID", "AWS_DEFAULT_REGION", "AWS_SECRET_ACCESS_KEY", "S3_ACCESS_KEY_ID", "S3_BUCKET", "S3_ENDPOINT", "S3_REGION", "S3_SECRET_ACCESS_KEY", "STORAGE_PROVIDER", "TITILER_BASE_URL", "REMOTE_RASTER_RELAY_BASE_URL",
     "DATABASE_SSL_MODE", "GEOLENS_MIGRATION_DB_ROLE", "GEOLENS_RUNTIME_DB_ROLE",
   ]
@@ -338,7 +363,7 @@ variable "extra_env" {
 
   validation {
     condition     = length(setintersection(toset(keys(var.extra_env)), toset(local.reserved_env))) == 0
-    error_message = "extra_env cannot set any of ${join(", ", local.reserved_env)}. The recipe owns them; public_app_url, upload_max_size_mb and the admin variables set the ones meant to change."
+    error_message = "extra_env cannot set any of ${join(", ", local.reserved_env)}. Use public_app_url, upload_max_size_mb, worker_concurrency or the admin variables for those settings."
   }
 }
 
@@ -349,7 +374,7 @@ variable "extra_secrets" {
 
   validation {
     condition     = length(setintersection(toset(keys(var.extra_secrets)), toset(local.reserved_env))) == 0
-    error_message = "extra_secrets cannot redefine any of ${join(", ", local.reserved_env)}. The recipe owns them; public_app_url, upload_max_size_mb and the admin variables set the ones meant to change."
+    error_message = "extra_secrets cannot redefine any of ${join(", ", local.reserved_env)}. Use public_app_url, upload_max_size_mb, worker_concurrency or the admin variables for those settings."
   }
 
   validation {

@@ -64,19 +64,81 @@ run aws-notes 0 sweep-aws.sh glv1 us-east-1 &&
   lacks aws-notes 'glv1-exec-extra' && lacks aws-notes 'lambda' && lacks aws-notes 'LEFT' &&
   pass "AWS: a global IAM role and a target group without its VPC are notes, not leftovers"
 
+jq -er -f "$here/aws-inventory.jq" > "$work/inventory" <<'EOF'
+{"values":{"root_module":{"resources":[
+  {"mode":"managed","type":"aws_ecs_cluster","values":{"arn":"arn:aws:ecs:us-east-1:111111111111:cluster/glv1"}},
+  {"mode":"managed","type":"aws_vpc","values":{"id":"vpc-0stack"}},
+  {"mode":"managed","type":"aws_lb_target_group","values":{"name":"glv120261018090000123400000001"}},
+  {"mode":"managed","type":"aws_db_instance","values":{"resource_id":"db-REAL","password":"must-not-be-exported"}},
+  {"mode":"managed","type":"aws_s3_bucket","values":{"bucket":"glv1-2026101809000012340000000a"}},
+  {"mode":"data","type":"aws_vpc","values":{"id":"vpc-other"}},
+  {"mode":"managed","type":"random_password","values":{"result":"must-not-be-exported"}}
+]}}}
+EOF
+if grep -q 'must-not-be-exported' "$work/inventory"; then exit 1; fi
+reply aws-left sts__get-caller-identity '111111111111\n'
 reply aws-left ecs__describe-clusters 'ACTIVE\n'
 reply aws-left ec2__describe-vpcs__Name=tag:Name 'vpc-0stack\n'
 reply aws-left elbv2__describe-target-groups 'glv120261018090000123400000001\tvpc-0stack\tip\n'
-run aws-left 1 sweep-aws.sh glv1 us-east-1 &&
+reply aws-left rds__describe-db-instances 'glv1-2026101809000012340000000a\tdb-REAL\n'
+reply aws-left s3api__list-buckets 'glv1-2026101809000012340000000a\n'
+run aws-left 1 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
   has aws-left 'LEFT  ECS cluster: glv1 (ACTIVE)' &&
   has aws-left 'LEFT  VPC: vpc-0stack' &&
   has aws-left 'LEFT  target group: glv120261018090000123400000001' &&
-  lacks aws-left 'Nothing left' &&
+  has aws-left 'LEFT  RDS instance: glv1-2026101809000012340000000a' &&
+  has aws-left 'LEFT  S3 bucket: glv1-2026101809000012340000000a' &&
+  lacks aws-left 'No confirmed leftovers' &&
   pass "AWS: exact leftovers are LEFT and exit 1"
+
+reply aws-recovered sts__get-caller-identity '111111111111\n'
+reply aws-recovered rds__describe-db-instances 'restored-postgres\tdb-REAL\nother-postgres\tdb-OTHER\n'
+run aws-recovered 1 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
+  has aws-recovered 'LEFT  RDS instance: restored-postgres' &&
+  lacks aws-recovered 'other-postgres' &&
+  pass "AWS: the imported database is tracked by resource ID after a restore"
+
+reply aws-lookalikes sts__get-caller-identity '111111111111\n'
+reply aws-lookalikes rds__describe-db-instances 'glv1-db\tdb-OTHER\nglv1-2026\tdb-ANOTHER\nglv1-2026101809000012340000000a\tdb-REPLACEMENT\n'
+reply aws-lookalikes rds__describe-db-snapshots 'keep-backup\tglv1-db\tmanual\nglv1-final-20261018090000\tglv1-2026101809000012340000000a\tmanual\n'
+reply aws-lookalikes rds__describe-db-instance-automated-backups 'glv1-abc\tretained\n'
+reply aws-lookalikes s3api__list-buckets 'glv1-deadbeef\n'
+reply aws-lookalikes ec2__describe-vpcs__Name=tag:Name 'vpc-other\tvpc-another\n'
+reply aws-lookalikes ec2__describe-network-interfaces 'eni-other\teni-another\n'
+reply aws-lookalikes elbv2__describe-target-groups 'glv120261018090000123400000001\tvpc-other\tip\n'
+run aws-lookalikes 0 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
+  has aws-lookalikes 'NOTE  RDS instance: glv1-db' &&
+  has aws-lookalikes 'NOTE  RDS instance: glv1-2026101809000012340000000a' &&
+  has aws-lookalikes 'NOTE  RDS snapshot (manual): keep-backup' &&
+  has aws-lookalikes 'NOTE  RDS snapshot (manual): glv1-final' &&
+  has aws-lookalikes 'NOTE  RDS automated backup: glv1-abc' &&
+  has aws-lookalikes 'NOTE  S3 bucket: glv1-deadbeef' &&
+  has aws-lookalikes 'NOTE  VPC: vpc-other' &&
+  has aws-lookalikes 'NOTE  VPC: vpc-another' &&
+  has aws-lookalikes 'NOTE  target group: glv120261018090000123400000001' &&
+  lacks aws-lookalikes 'LEFT' &&
+  pass "AWS: lookalikes, reused names and retained backups are never confirmed by a prefix or VPC tag"
+
+reply aws-unverified ecs__describe-clusters 'ACTIVE\n'
+run aws-unverified 0 sweep-aws.sh glv1 us-east-1 &&
+  has aws-unverified 'NOTE  ECS cluster: glv1' && lacks aws-unverified 'LEFT' &&
+  pass "AWS: a sweep without inventory reports candidates only"
+reply aws-wrong-account sts__get-caller-identity '222222222222\n'
+run aws-wrong-account 2 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
+  lacks aws-wrong-account 'LEFT' && lacks aws-wrong-account 'No confirmed leftovers' &&
+  pass "AWS: inventory from a different account stops the sweep"
+reply aws-wrong-region sts__get-caller-identity '111111111111\n'
+run aws-wrong-region 2 sweep-aws.sh glv1 us-west-2 "$work/inventory" &&
+  has aws-wrong-region 'inventory does not match' && lacks aws-wrong-region 'Sweeping stack' &&
+  pass "AWS: a different region stops the sweep before listing resources"
+reply aws-wrong-name sts__get-caller-identity '111111111111\n'
+run aws-wrong-name 2 sweep-aws.sh glv2 us-east-1 "$work/inventory" &&
+  has aws-wrong-name 'inventory does not match' && lacks aws-wrong-name 'Sweeping stack' &&
+  pass "AWS: inventory for another stack stops the sweep before listing resources"
 
 reply aws-fail iam__list-roles.fail ''
 run aws-fail 255 sweep-aws.sh glv1 us-east-1 &&
-  lacks aws-fail 'Nothing left' &&
+  lacks aws-fail 'No confirmed leftovers' &&
   pass "AWS: a failed call stops the sweep"
 
 reply az-other group__exists 'false\n'

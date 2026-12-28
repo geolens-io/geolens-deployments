@@ -1085,19 +1085,9 @@ jobs:
 
           smoke "$RUNNER_TEMP/after-upgrade.log"
           forward
-          token=$(curl -sSf -X POST http://127.0.0.1:8081/api/auth/login \
-            --data-urlencode username=ci-admin --data-urlencode 'password=chart-ci-only-Passw0rd!' \
-            | jq -r .access_token)
-          listed=$(curl -sSf -H "Authorization: Bearer $token" http://127.0.0.1:8081/api/datasets/ | jq -r '.datasets[].id')
+          .github/ci/ingest-smoke.sh http://127.0.0.1:8081 ci-admin 'chart-ci-only-Passw0rd!' \
+            "$RUNNER_TEMP/before-upgrade.log"
           unforward
-          for kind in vector raster; do
-            id=$(sed -n "s/^$kind dataset \(.*\) ingested$/\1/p" "$RUNNER_TEMP/before-upgrade.log")
-            if [ -z "$id" ] || ! grep -qx "$id" <<<"$listed"; then
-              echo "the $kind dataset ingested before the upgrade (${id:-none recorded}) is gone after it" >&2
-              exit 1
-            fi
-          done
-          echo "datasets ingested before the upgrade still list after it"
 
       - name: Diagnostics
         if: failure()
@@ -1131,6 +1121,12 @@ jobs:
 
       - name: Guard - the leftover sweeps flag only what the stack owns, and stop on a failed call
         run: bash .github/ci/test-sweeps.sh
+
+      - name: Guard - a failed recipe switch preserves the original state
+        run: bash .github/ci/test-prepare-upgrade.sh
+
+      - name: Guard - upgrade checks read the original features and raster
+        run: bash .github/ci/test-ingest-smoke.sh
 
       - name: terraform fmt
         run: terraform fmt -check -recursive terraform

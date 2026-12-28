@@ -11,7 +11,7 @@ file to actionable conventions and traps, linking to the source for detail.
 - `helm/geolens/`: the chart. `values.yaml` gives the reason for every default that is not obvious.
 - `terraform/aws-ecs-fargate/`, `terraform/azure-container-apps/`: one root-module recipe per cloud. Each README covers what it deploys, upgrades, cost, teardown and a "Validated" record. `terraform/README.md` holds the real-account validation procedure.
 - `clouds/`: one provisioning guide per cloud, and for AWS and Azure the manual counterpart of the recipe. Change a recipe and its page together; provider-neutral material belongs on the docs site.
-- `.github/ci/`: CI fixtures and scripts. `postgres.yaml` is not a production manifest. `ingest-smoke.sh <url> <user> <password>` pushes a vector and a raster through any running install's edge and fetches a tile. `sweep-aws.sh` and `sweep-azure.sh` list what a destroyed recipe stack left behind: `LEFT` lines are that stack's by exact evidence, `NOTE` lines are possible matches to confirm before deleting. `test-sweeps.sh` runs both against stub CLIs.
+- `.github/ci/`: CI fixtures and scripts. `postgres.yaml` is a test fixture. `ingest-smoke.sh <url> <user> - [prior-log]` reads the password on stdin. With a prior log it checks the original features and raster tile without uploading new files. Follow `terraform/README.md` for the recipe switch and sweeps. AWS needs a saved inventory to distinguish confirmed leftovers from possible matches.
 
 ## Commands and verification
 
@@ -28,6 +28,8 @@ helm template geolens helm/geolens \
 
 bash .github/ci/upgrade-note-parity.sh
 bash .github/ci/test-sweeps.sh
+bash .github/ci/test-prepare-upgrade.sh
+bash .github/ci/test-ingest-smoke.sh
 terraform fmt -check -recursive terraform
 for dir in terraform/*/; do
   terraform -chdir="$dir" init -backend=false && terraform -chdir="$dir" validate

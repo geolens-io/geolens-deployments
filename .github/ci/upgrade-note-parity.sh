@@ -36,6 +36,20 @@ for version in $versions; do
   done
 done
 
+# The two repair commands exit without doing any work in multi-tenant mode.
+for file in helm/geolens/README.md "${targets[@]}"; do
+  if ! awk '
+    /^Upgrading to / {note = /^Upgrading to 1[.]36[.]0:/}
+    note && /single-organization/ {single = 1}
+    note && single && /scripts[.]repair_restored_bindings/ {repair = 1}
+    note && single && /app[.]processing[.]ingest[.]gid_uniqueness/ {gid = 1}
+    END {exit !(repair && gid)}
+  ' "$file"; then
+    echo "::error file=$file::limit the 1.36.0 repair and gid_uniqueness commands to single-organization deployments"
+    fail=1
+  fi
+done
+
 # A version heading alone cannot catch a copy of the account check that
 # groups by the wrong field or omits a tenant.
 account_check() {

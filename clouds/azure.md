@@ -332,8 +332,8 @@ the rollout. Map requests can wait briefly while the migrations hold their locks
 tables; a migration that can't take a lock within 5 seconds stops, and you run the
 upgrade again. Publish manifest version 2 is a preview: finish upgrading every worker
 before you send a version 2 publish, because a worker still on 1.33.0 that takes a
-version 2 job leaves it to fail. Version 1 is unchanged. There are no new settings
-and no chart value changes. Overlay authors: `EXTENSION_API_VERSION` is now 26.
+version 2 job leaves it to fail. Version 1 is unchanged. No new
+environment setting is required. Overlays now use `EXTENSION_API_VERSION=26`.
 Once 0106 has run, a restarted replica on 1.33.0 refuses to start because the
 database is ahead of its migrations (replicas already running keep serving), so roll back
 from the pre-upgrade backup.
@@ -360,19 +360,24 @@ default. Those files count against the share's quota. A file uploaded for a mani
 unclaimed until the manifest is applied. An upload sent through a dataset's
 **Re-upload** names the dataset it replaces and keeps the shorter timeout. A replica
 still on 1.34.0 cancels an unclaimed upload after the shorter timeout, so finish the
-rollout before you upload a large version 2 batch. A dataset export's `where` filter
-now takes one condition in a stated filter language and answers 400 for anything else,
-with no deprecation window, so check saved export links and scripts first. A table
-registered on 1.35.0, or refreshed on it while its `geom_4326` column is missing, gets
-`geom_4326` as a stored generated column, unless the table already has a plain
+rollout before you upload a large version 2 batch.
+
+Check saved export links and scripts before upgrading. The `where` filter
+accepts a single condition in the
+[1.35 filter language](https://github.com/geolens-io/geolens/blob/v1.35.0/UPGRADING.md?plain=1#L198-L207).
+For example, `population > 1000` works. A function call such as
+`lower(city) = 'york'` returns HTTP 400 immediately.
+
+A table registered on 1.35.0, or refreshed on it while its `geom_4326`
+column is missing, gets `geom_4326` as a stored generated column, unless the table already has a plain
 `geom_4326` or its `geom` is itself generated. 1.34.0 can't add features to such a table
 or change their geometry (attribute edits and deletes still work), so finish upgrading
 every replica before you register or refresh tables. A load from outside GeoLens that
 names `geom_4326` in a COPY fails on such a table, and `ogr2ogr -append` does that by
 default: leave the column out or set `PG_USE_COPY=NO`. The bundled frontend proxy now
 accepts a 16 KiB request line, so a map whose layers read many columns keeps working at
-the edge. There are no new settings and no chart value changes. Overlay authors:
-`EXTENSION_API_VERSION` is now 28. Once 0108 has run, a restarted replica on 1.34.0
+the edge. No new environment setting is required.
+Overlays now use `EXTENSION_API_VERSION=28`. Once 0108 has run, a restarted replica on 1.34.0
 refuses to start because the database is ahead of its migrations (replicas already
 running keep serving), so roll back from the pre-upgrade backup. The restore loses every
 write made after that backup, including writes the previous release accepted during the
@@ -394,7 +399,8 @@ configuration export that holds it no longer imports. Once every replica is on
 1.36.0, clear the stored map thumbnails and share images once, because those
 stored before 1.36 don't record their datasets and keep being served after the
 datasets change: run `/app/.venv/bin/python -m app.modules.catalog.maps.clear_unstamped_images`
-in the api container with `az containerapp exec`. Then run `/app/.venv/bin/python -m scripts.repair_restored_bindings` and
+in the api container with `az containerapp exec`. On a single-organization deployment, also run
+`/app/.venv/bin/python -m scripts.repair_restored_bindings` and
 `/app/.venv/bin/python -m app.processing.ingest.gid_uniqueness` once the same way. The first
 binds a table you registered, replaced from a file and restored to its registered
 version on 1.35 or earlier, as registered again. The second flags registered

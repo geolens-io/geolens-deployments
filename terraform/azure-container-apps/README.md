@@ -167,7 +167,7 @@ every URL the api hands out and the OAuth redirects, so set it only once the
 domain resolves. Terraform does not manage the binding: a certificate that
 Azure is still issuing would otherwise stall the apply.
 
-## Upgrading GeoLens
+## Updating the recipe
 
 The worker command now uses `exec`. Applying this recipe to an existing
 stack replaces the running worker even if image tags and database logins
@@ -178,6 +178,8 @@ separate logins reruns the migrate job once, even with
 `separate_runtime_role = false` and unchanged image tags. The job template
 embeds the updated `migrate.py`. With the flag off, the apps keep the shared
 login and the job skips role reconciliation.
+
+## Upgrading GeoLens
 
 Bump `geolens_version` and apply. A stack that leaves it at the recipe default
 moves to the newest validated release on its next apply, so pin it in

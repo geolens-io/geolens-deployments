@@ -19,9 +19,6 @@ locals {
     # No S3 keys: the images detect the task role through the container
     # credential endpoint. A static key would win over the role if one leaked in.
     DATABASE_SSL_MODE = "require"
-    # Settings insists on this even though DATABASE_URL_OVERRIDE carries the
-    # real credential, so it is a placeholder rather than a secret.
-    POSTGRES_PASSWORD = "unused-database-url-override-in-use"
     # Not read by the app. Changing it changes every task definition, which is
     # the redeploy that makes a rotated extra secret take effect.
     EXTRA_SECRETS_REVISION = var.extra_secrets_revision
@@ -29,26 +26,44 @@ locals {
     REDIS_URL = "redis://${aws_elasticache_replication_group.this[0].primary_endpoint_address}:6379/0"
   } : {})
 
-  # Pinned to the secret VERSION, not just the secret. ECS reads secrets only
-  # at task start, so an unversioned reference would leave running tasks on a
-  # rotated DSN or JWT key. Naming the version changes every task definition
-  # whenever the secret changes, which rolls the services and re-runs migrate.
-  app_secrets = [
-    for key in [
-      "DATABASE_URL_OVERRIDE",
-      "JWT_SECRET_KEY",
-      "GEOLENS_ADMIN_USERNAME",
-      "GEOLENS_ADMIN_PASSWORD",
-      "SECRET_ENCRYPTION_KEY",
-      ] : {
+  # Settings requires a password even for a DSN override. In split mode
+  # the runtime validates that its password exactly matches the DSN.
+  placeholder_password = { POSTGRES_PASSWORD = "unused-database-url-override-in-use" }
+  runtime_env = merge(local.backend_env, var.separate_runtime_role ? tomap({
+    POSTGRES_USER           = "geolens_app"
+    GEOLENS_RUNTIME_DB_ROLE = "geolens_app"
+  }) : tomap(local.placeholder_password))
+
+  migration_env = var.separate_runtime_role ? {
+    GEOLENS_MIGRATION_DB_ROLE = "geolens"
+    } : {
+    GEOLENS_BOOTSTRAP_B64 = base64encode(file("${path.module}/migrate.py"))
+  }
+
+  # Pin versions so a credential change replaces the affected task
+  # definitions and reruns bootstrap before ECS rolls the services.
+  app_secret_keys = [
+    "DATABASE_URL_OVERRIDE",
+    "JWT_SECRET_KEY",
+    "GEOLENS_ADMIN_USERNAME",
+    "GEOLENS_ADMIN_PASSWORD",
+    "SECRET_ENCRYPTION_KEY",
+  ]
+  extra_secret_refs = [for name, value_from in var.extra_secrets : { name = name, valueFrom = value_from }]
+  migrate_secrets = concat([
+    for key in local.app_secret_keys : {
       name      = key
       valueFrom = "${aws_secretsmanager_secret.app.arn}:${key}::${aws_secretsmanager_secret_version.app.version_id}"
     }
-  ]
+  ], local.extra_secret_refs)
 
-  backend_secrets = concat(local.app_secrets, [
-    for name, value_from in var.extra_secrets : { name = name, valueFrom = value_from }
-  ])
+  runtime_secret_version = var.separate_runtime_role ? aws_secretsmanager_secret_version.runtime[0].version_id : aws_secretsmanager_secret_version.app.version_id
+  backend_secrets = concat([
+    for key in concat(local.app_secret_keys, var.separate_runtime_role ? ["POSTGRES_PASSWORD"] : []) : {
+      name      = key
+      valueFrom = "${local.runtime_secret_arn}:${key}::${local.runtime_secret_version}"
+    }
+  ], local.extra_secret_refs)
 
   # One awslogs block per container, all in the same shape.
   log = { for name, group in {
@@ -158,7 +173,7 @@ resource "aws_ecs_task_definition" "app" {
   network_mode             = "awsvpc"
   cpu                      = var.app_task.cpu
   memory                   = var.app_task.memory
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = local.runtime_execution_arn
   task_role_arn            = aws_iam_role.task.arn
 
   runtime_platform {
@@ -217,7 +232,7 @@ resource "aws_ecs_task_definition" "app" {
 
       # Migrations run once in the migrate task instead. The entrypoint has no
       # advisory lock, so several api tasks starting together would race.
-      environment = [for k, v in merge(local.backend_env, {
+      environment = [for k, v in merge(local.runtime_env, {
         GEOLENS_API_RUN_MIGRATIONS = "false"
         TITILER_BASE_URL           = "http://127.0.0.1:8081"
         # Titiler, in this task, reads remote rasters through the api's relay.
@@ -294,7 +309,7 @@ resource "aws_ecs_task_definition" "worker" {
   network_mode             = "awsvpc"
   cpu                      = var.worker_task.cpu
   memory                   = var.worker_task.memory
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = local.runtime_execution_arn
   task_role_arn            = aws_iam_role.task.arn
 
   # Fargate accepts an explicit size only from 21 GiB up; 20 GiB is what you
@@ -326,10 +341,10 @@ resource "aws_ecs_task_definition" "worker" {
       image     = local.api_image
       essential = true
 
-      # The api image with the worker entrypoint, which is what the production
-      # compose file does. Avoids a second image to keep in step.
+      # The api image supplies both entrypoints. Replace the shell so
+      # the worker receives the task's stop signal.
       entryPoint = ["/app/scripts/worker-entrypoint.sh"]
-      command    = ["sh", "-c", "uv run --no-dev python -m app.worker"]
+      command    = ["sh", "-c", "exec uv run --no-dev python -m app.worker"]
 
       # No TITILER_BASE_URL here: only api-side code calls titiler (the tiles
       # router and the STAC source resolver). The worker imports the
@@ -341,7 +356,7 @@ resource "aws_ecs_task_definition" "worker" {
       # No WORKER_QUEUES: the image default names every queue its release
       # enqueues to, and a pinned list would leave a queue a release adds, such
       # as 1.19.0's "download", with no consumer.
-      environment = [for k, v in merge(local.backend_env, {
+      environment = [for k, v in merge(local.runtime_env, {
         GEOLENS_API_RUN_MIGRATIONS   = "false"
         WORKER_CONCURRENCY           = tostring(var.worker_concurrency)
         WORKER_SHUTDOWN_TIMEOUT      = "30"
@@ -395,32 +410,59 @@ resource "aws_ecs_task_definition" "migrate" {
     }
   }
 
-  container_definitions = jsonencode([
-    local.volume_init.migrate,
+  container_definitions = jsonencode(concat([local.volume_init.migrate], var.separate_runtime_role ? [
+    merge(local.hardening, {
+      name       = "bootstrap"
+      image      = "ghcr.io/geolens-io/geolens-backup:${var.geolens_version}"
+      essential  = false
+      user       = "postgres"
+      entryPoint = ["/bin/bash"]
+      command    = ["/scripts/init-db.sh"]
+      environment = [for k, v in {
+        POSTGRES_HOST             = aws_db_instance.this.address
+        POSTGRES_PORT             = "5432"
+        POSTGRES_DB               = "geolens"
+        POSTGRES_USER             = "geolens"
+        PGSSLMODE                 = "require"
+        GEOLENS_MIGRATION_DB_ROLE = "geolens"
+        GEOLENS_RUNTIME_DB_ROLE   = "geolens_app"
+      } : { name = k, value = v }]
+      secrets = [
+        { name = "PGPASSWORD", valueFrom = "${aws_secretsmanager_secret.app.arn}:PGPASSWORD::${aws_secretsmanager_secret_version.app.version_id}" },
+        { name = "GEOLENS_RUNTIME_DB_PASSWORD", valueFrom = "${local.runtime_secret_arn}:POSTGRES_PASSWORD::${local.runtime_secret_version}" },
+      ]
+
+      mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp" }]
+      dependsOn   = local.after_volume_init
+      logConfiguration = {
+        logDriver = "awslogs"
+        options   = merge(local.log.migrate.options, { awslogs-stream-prefix = "bootstrap" })
+      }
+    }),
+    ] : [], [
     merge(local.hardening, {
       name      = "migrate"
       image     = local.api_image
       essential = true
 
-      # Keep the image entrypoint (it sets HOME and the uv cache dir) but turn
-      # off the migration it would run itself, then bootstrap and migrate here.
-      # The script arrives base64 encoded because quoting a Python heredoc
-      # through JSON and sh is a losing game.
-      command = ["sh", "-c", "echo \"$GEOLENS_BOOTSTRAP_B64\" | base64 -d > /tmp/bootstrap.py && uv run --no-dev python /tmp/bootstrap.py && uv run --no-dev alembic upgrade heads"]
+      # Keep the image entrypoint for HOME and the uv cache dir. The
+      # default path works on releases predating the backup image helper.
+      command = var.separate_runtime_role ? ["uv", "run", "--no-dev", "alembic", "upgrade", "heads"] : [
+        "sh", "-c", "echo \"$GEOLENS_BOOTSTRAP_B64\" | base64 -d > /tmp/bootstrap.py && uv run --no-dev python /tmp/bootstrap.py && uv run --no-dev alembic upgrade heads"
+      ]
 
-      environment = [for k, v in merge(local.backend_env, {
+      environment = [for k, v in merge(local.backend_env, local.placeholder_password, {
         GEOLENS_API_RUN_MIGRATIONS = "false"
-        GEOLENS_BOOTSTRAP_B64      = base64encode(file("${path.module}/migrate.py"))
-      }, var.extra_env) : { name = k, value = v } if !contains(keys(var.extra_secrets), k)]
+      }, local.migration_env, var.extra_env) : { name = k, value = v } if !contains(keys(var.extra_secrets), k)]
 
-      secrets = local.backend_secrets
+      secrets = local.migrate_secrets
 
       mountPoints = local.backend_mounts[""]
-      dependsOn   = local.after_volume_init
+      dependsOn   = var.separate_runtime_role ? [{ containerName = "bootstrap", condition = "SUCCESS" }] : local.after_volume_init
 
       logConfiguration = local.log.migrate
     }),
-  ])
+  ]))
 }
 
 # ECS has no "run this task and wait" resource, so the AWS CLI does it. Runs on
@@ -437,12 +479,13 @@ resource "terraform_data" "migrate" {
   provisioner "local-exec" {
     interpreter = ["/bin/sh", "-c"]
     environment = {
-      CLUSTER   = aws_ecs_cluster.this.name
-      TASK_DEF  = aws_ecs_task_definition.migrate.arn
-      REGION    = var.region
-      SUBNETS   = join(",", aws_subnet.public[*].id)
-      SG        = aws_security_group.app.id
-      LOG_GROUP = aws_cloudwatch_log_group.migrate.name
+      CLUSTER    = aws_ecs_cluster.this.name
+      TASK_DEF   = aws_ecs_task_definition.migrate.arn
+      REGION     = var.region
+      SUBNETS    = join(",", aws_subnet.public[*].id)
+      SG         = aws_security_group.app.id
+      LOG_GROUP  = aws_cloudwatch_log_group.migrate.name
+      CONTAINERS = var.separate_runtime_role ? "bootstrap migrate" : "migrate"
     }
 
     command = <<-SH
@@ -466,13 +509,15 @@ resource "terraform_data" "migrate" {
         fi
         sleep 10
       done
-      code=$(aws ecs describe-tasks --region "$REGION" --cluster "$CLUSTER" --tasks "$task" \
-        --query "tasks[0].containers[?name=='migrate'] | [0].exitCode" --output text)
-      if [ "$code" != "0" ]; then
-        echo "migration failed with exit code $code" >&2
-        echo "logs: aws logs tail $LOG_GROUP --since 15m --format short" >&2
-        exit 1
-      fi
+      for container in $CONTAINERS; do
+        code=$(aws ecs describe-tasks --region "$REGION" --cluster "$CLUSTER" --tasks "$task" \
+          --query "tasks[0].containers[?name=='$container'] | [0].exitCode" --output text)
+        if [ "$code" != "0" ]; then
+          echo "$container failed with exit code $code" >&2
+          echo "logs: aws logs tail $LOG_GROUP --since 15m --format short" >&2
+          exit 1
+        fi
+      done
     SH
   }
 
@@ -481,6 +526,8 @@ resource "terraform_data" "migrate" {
     aws_secretsmanager_secret_version.app,
     aws_iam_role_policy.execution_secrets,
     aws_iam_role_policy_attachment.execution,
+    aws_iam_role_policy.runtime_execution_secrets,
+    aws_iam_role_policy_attachment.runtime_execution,
   ]
 }
 

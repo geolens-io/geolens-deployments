@@ -15,12 +15,12 @@ output "admin_username" {
 
 output "admin_password_command" {
   description = "Reads the generated admin password out of Secrets Manager."
-  value       = "aws secretsmanager get-secret-value --region ${var.region} --secret-id ${aws_secretsmanager_secret.app.arn} --query SecretString --output text | jq -r .GEOLENS_ADMIN_PASSWORD"
+  value       = "aws secretsmanager get-secret-value --region ${var.region} --secret-id ${local.runtime_secret_arn} --query SecretString --output text | jq -r .GEOLENS_ADMIN_PASSWORD"
 }
 
 output "secret_arn" {
   description = "Secrets Manager secret holding the database DSN, JWT key, stored-secret encryption key and admin credentials."
-  value       = aws_secretsmanager_secret.app.arn
+  value       = local.runtime_secret_arn
 }
 
 output "s3_bucket" {

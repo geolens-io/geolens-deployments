@@ -12,14 +12,42 @@ locals {
 
   # Env name to Container Apps secret name. The names are not secret; the
   # values in local.app_secrets are.
-  secret_names       = { for k in nonsensitive(keys(local.app_secrets)) : k => lower(replace(k, "_", "-")) }
-  extra_secret_names = nonsensitive(keys(var.extra_secrets))
+  secret_names     = { for k in nonsensitive(keys(local.app_secrets)) : k => lower(replace(k, "_", "-")) }
+  job_secret_names = { for k in nonsensitive(keys(local.job_secrets)) : k => lower(replace(k, "_", "-")) }
 
-  # Not read by the app. Container Apps leaves running replicas on the old
-  # value of a changed secret, so a digest of every value goes into each
-  # template: changing one changes the template, which rolls a new revision
-  # and re-runs the migrate job.
-  secrets_revision = nonsensitive(substr(sha256(jsonencode(local.app_secrets)), 0, 16))
+  # The backup image has psql and the same role reconciler used by restore.
+  runtime_init = var.separate_runtime_role ? {
+    image  = "ghcr.io/geolens-io/geolens-backup:${var.geolens_version}"
+    script = file("${path.module}/runtime-role.sh")
+    env = {
+      POSTGRES_HOST             = azurerm_postgresql_flexible_server.this.fqdn
+      POSTGRES_PORT             = "5432"
+      POSTGRES_DB               = "geolens"
+      POSTGRES_USER             = "geolens"
+      PGSSLMODE                 = "require"
+      GEOLENS_MIGRATION_DB_ROLE = "geolens"
+      GEOLENS_RUNTIME_DB_ROLE   = local.runtime_user
+    }
+  } : null
+
+  runtime_env = {
+    POSTGRES_USER           = local.runtime_user
+    GEOLENS_RUNTIME_DB_ROLE = local.runtime_user
+    GEOLENS_TENANCY_MODE    = "single_tenant"
+  }
+  login_env = var.separate_runtime_role ? {
+    api    = local.runtime_env
+    worker = local.runtime_env
+    migrate = {
+      POSTGRES_USER             = "geolens"
+      GEOLENS_MIGRATION_DB_ROLE = "geolens"
+    }
+  } : {}
+
+  # A secret update alone leaves replicas on the old value. Include a
+  # digest in each template so only the job sees a change to its admin login.
+  secrets_revision     = nonsensitive(substr(sha256(jsonencode(local.app_secrets)), 0, 16))
+  job_secrets_revision = nonsensitive(substr(sha256(jsonencode(local.job_secrets)), 0, 16))
 
   app_max_replicas = coalesce(var.app_max_replicas, var.app_replicas)
 
@@ -45,8 +73,8 @@ locals {
     AZURE_STORAGE_CONTAINER   = azurerm_storage_container.uploads.name
     AZURE_STORAGE_ACCOUNT_URL = trimsuffix(azurerm_storage_account.this.primary_blob_endpoint, "/")
     DATABASE_SSL_MODE         = "require"
-    # Settings insists on this even though DATABASE_URL_OVERRIDE carries the
-    # real credential, so it is a placeholder rather than a secret.
+    # The shared login needs only a placeholder. A secret replaces it when
+    # GeoLens checks the runtime password against DATABASE_URL_OVERRIDE.
     POSTGRES_PASSWORD = "unused-database-url-override-in-use"
     SECRETS_REVISION  = local.secrets_revision
   }
@@ -84,9 +112,10 @@ locals {
     migrate = {
       GEOLENS_API_RUN_MIGRATIONS = "false"
       GEOLENS_BOOTSTRAP_B64      = base64encode(file("${path.module}/migrate.py"))
+      SECRETS_REVISION           = local.job_secrets_revision
     }
     } : role => {
-    for k, v in merge(local.backend_env, own, lookup(local.db_env, role, {}), var.extra_env) : k => v if !contains(local.extra_secret_names, k)
+    for k, v in merge(local.backend_env, own, lookup(local.db_env, role, {}), lookup(local.login_env, role, {}), var.extra_env) : k => v if !contains(keys(local.secret_names), k)
   } }
 
   frontend_env = {
@@ -392,11 +421,10 @@ resource "azurerm_container_app" "worker" {
       cpu    = var.worker_cpu
       memory = "${var.worker_cpu * 2}Gi"
 
-      # The api image with the worker entrypoint, as the production compose
-      # file runs it. Here command replaces the image entrypoint and args its
-      # command.
+      # Container Apps replaces the api entrypoint with command and its
+      # arguments with args. Replace the shell so the worker receives SIGTERM.
       command = ["/app/scripts/worker-entrypoint.sh"]
-      args    = ["sh", "-c", "uv run --no-dev python -m app.worker"]
+      args    = ["sh", "-c", "exec uv run --no-dev python -m app.worker"]
 
       # No TITILER_BASE_URL and no WORKER_QUEUES, as on AWS: only api-side code
       # calls titiler, and the image default names every queue its release
@@ -463,14 +491,44 @@ resource "azurerm_container_app_job" "migrate" {
   }
 
   dynamic "secret" {
-    for_each = local.secret_names
+    for_each = local.job_secret_names
     content {
       name  = secret.value
-      value = local.app_secrets[secret.key]
+      value = local.job_secrets[secret.key]
     }
   }
 
   template {
+    dynamic "init_container" {
+      for_each = local.runtime_init[*]
+      content {
+        name    = "runtime-role"
+        image   = init_container.value.image
+        cpu     = 0.5
+        memory  = "1Gi"
+        command = ["bash", "-c"]
+        args    = [init_container.value.script]
+
+        dynamic "env" {
+          for_each = init_container.value.env
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+
+        env {
+          name        = "PGPASSWORD"
+          secret_name = local.job_secret_names["POSTGRES_PASSWORD"]
+        }
+
+        env {
+          name        = "GEOLENS_RUNTIME_DB_PASSWORD"
+          secret_name = local.job_secret_names["GEOLENS_RUNTIME_DB_PASSWORD"]
+        }
+      }
+    }
+
     container {
       name   = "migrate"
       image  = local.api_image
@@ -493,6 +551,8 @@ resource "azurerm_container_app_job" "migrate" {
       }
 
       dynamic "env" {
+        # Both logins use the same env names. Only init needs the additional
+        # GEOLENS_RUNTIME_DB_PASSWORD secret.
         for_each = local.secret_names
         content {
           name        = env.key
@@ -511,7 +571,7 @@ resource "azurerm_container_app_job" "migrate" {
 resource "terraform_data" "migrate" {
   triggers_replace = [
     azurerm_container_app_job.migrate.id,
-    sha256(jsonencode([local.api_image, local.backend_env_for.migrate])),
+    sha256(jsonencode([local.api_image, local.backend_env_for.migrate, local.runtime_init])),
     azurerm_postgresql_flexible_server.this.id,
   ]
 

@@ -65,7 +65,7 @@ them before the others start.
 
 Use [production.tfvars.example](production.tfvars.example) for one organization at a time.
 Each invocation creates its own VPC, ECS services, RDS instance, S3 bucket,
-Secrets Manager entry, IAM roles and optional cache. Give each organization a
+Secrets Manager credentials, IAM roles and optional cache. Give each organization a
 unique `name` such as `geolens-city-gis` and a distinct remote-state key. This
 recipe does not accept a shared/external RDS endpoint. Do not point multiple
 organizations at one database; PostgreSQL roles are cluster-wide and the
@@ -86,7 +86,7 @@ Provision the state bucket separately from the application bucket. Before the
 first `terraform init`, require S3 versioning, SSE-KMS encryption, Block Public
 Access, a TLS-only bucket policy, state locking and access limited to the
 operators or deployment role. Use a distinct object key for each
-organization. The state contains the RDS master password, JWT key,
+organization. The state contains the database passwords, JWT key,
 stored-secret encryption key and admin password, so state versions need the
 same access and retention review as application data. Terraform 1.10 or newer is required for S3 `use_lockfile`.
 
@@ -132,26 +132,77 @@ cost-allocation tag, set S3, database, egress and AI limits for the
 organization, and configure AWS Budgets and provider-side alerts before
 accepting data.
 
-### Database identity limit
+### Database logins
 
-GeoLens supports its canonical runtime-role environment settings and requires
-migrations to run separately when that mode is enabled. From 1.35.0 the
-`geolens-backup` image carries `init-db.sh` and the runtime-role reconciler, so
-a managed database can be bootstrapped from published images. This recipe does
-not run them: its one-shot task uses its own bootstrap SQL, and it supplies the
-RDS master DSN to both the migrate task and the API/worker. The role separation is
-therefore not wired or verified by this recipe. Keep the master credential in
-this organization's Secrets Manager entry and do not reuse the RDS instance
-for another organization. A follow-up must run the canonical helper inside a
-private managed-database preflight and verify the deployed release before this
-can claim least-privilege runtime credentials or shared-RDS support.
+By default, the API, worker and migration task all connect as the RDS master
+user `geolens`, including with `production_profile`. Record acceptance of that
+access in the plan review if you keep it. Restrict Terraform state, AWS
+credentials and the master password to operators.
 
-The profile is operator-managed: do not give end users the RDS master
-credential, Terraform state, AWS account credentials or shared infrastructure
-credentials. Record the operator's acceptance of the master-runtime limitation
-in each stack's plan review. If an organization requires a least-privilege
-runtime identity, its own database administrator identity or a shared
-database, wait for a deployment path that has verified that boundary.
+Set `separate_runtime_role = true` for a dedicated `geolens_app` login on a
+single-tenant stack. Keep each organization on its own RDS instance. The
+GeoLens 1.35 and 1.36 backup images include the role helper, but this recipe
+requires a stable release of 1.37.0 or later to enable the flag.
+
+On a fresh install, set the flag before the first apply. The migrate task
+runs `/scripts/init-db.sh` from the matching `geolens-backup` image against
+the private RDS endpoint over TLS. It creates the extensions and schemas
+and runs the
+[role reconciler](https://github.com/geolens-io/geolens/blob/v1.37.0/RUNBOOK.md#single-tenant-least-privilege-database-runtime-role).
+Alembic runs as `geolens` only after bootstrap succeeds.
+
+The API and worker use a new secret under `<name>/runtime-`. The tile
+connection pool uses the same runtime DSN. The `secret_arn` and
+`admin_password_command` outputs follow the new secret. Of the ECS roles,
+only the migration task's execution role can read the original `<name>/app-`
+secret. Review any operator grants that still point at the old ARN.
+Keep both secrets out of `extra_secrets`.
+
+#### Switching an existing stack
+
+1. Upgrade to a supported release first. Pause new work, drain requests and
+   jobs, then [stop writers](#backups-and-restore) as in restore step 1.
+   Record the UTC recovery point and matching S3 object versions. Copy the
+   objects separately if the bucket is unversioned. Wait for RDS
+   `LatestRestorableTime` to reach that point and verify you can restore
+   both the database and the objects. Use `worker_hold_override.tf` from
+   restore step 4 to keep the worker stopped during the apply.
+   The reconciler transfers ownership of existing `data` relations and
+   revokes database `CONNECT` from `PUBLIC`. Grant any other required logins
+   explicit access first. It refuses to adopt an unmarked `geolens_app`.
+2. Enable the flag and review the plan. Expect a new secret and execution
+   role and revisions of all three task definitions. Reject any RDS
+   replacement or change to the app scaling target. Both services must
+   stay at zero tasks. Apply and check that `bootstrap` and `migrate` both exited
+   zero. If either fails, keep writers stopped and inspect
+   `/ecs/<cluster>-migrate` before retrying.
+3. Move `worker_hold_override.tf` outside the recipe. Restore both saved
+   counts in ECS and resume the scaling policies. Verify both services
+   run the new revisions. Check `pg_stat_activity` as
+   an operator while ingesting a test file. API and worker sessions should
+   use `geolens_app`. Check the original features and raster tile too.
+
+Before rotating the runtime password or restoring to the same endpoint,
+repeat step 1. Keep or recreate `worker_hold_override.tf` before planning.
+Without it, Terraform restores the configured worker count during the apply.
+
+For rotation, run
+`terraform plan -replace='random_password.runtime[0]' -out=rotate.tfplan`.
+The new secret version reruns reconciliation and replaces the service task
+definitions. For a logical restore to the same endpoint, use
+`-replace=terraform_data.migrate` instead to repair grants and ownership.
+
+Reject any plan that replaces RDS or either service, changes the app scaling
+target or starts tasks in either service. Apply the reviewed plan. Keep both
+services at zero until you verify that `bootstrap` and `migrate` both exited
+zero. Only then follow step 3 to remove the hold, restore the saved counts
+and check the logins.
+
+To roll back the login change, keep writers stopped. Restore the verified
+pre-switch backup and matching objects using the [cutover](#backups-and-restore)
+with the flag off. Account for any writes since that backup first. Turning
+the flag off alone leaves ownership changes in place. Never drop
+`geolens_app` while it owns data.
 
 ## Quick start for a trial
 
@@ -197,6 +248,12 @@ Both are required together: the module refuses a certificate without an
 `load_balancer_dns_name` output. Port 80 becomes a redirect to 443. Set
 `public_app_url` in the same apply: it drives the S3 CORS origin and the URLs
 the api hands out, and a mismatch breaks browser uploads.
+
+## Updating the recipe
+
+The worker command now uses `exec`. Applying this recipe to an existing
+stack replaces the running worker even if image tags and database logins
+stay the same. Drain its queue first.
 
 ## Upgrading GeoLens
 
@@ -435,7 +492,11 @@ The recipe no longer sets `MALLOC_ARENA_MAX` on TiTiler. Check any custom
 container definitions for a leftover cap of 2.
 
 Pause new work and [drain requests and jobs](../../clouds/README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and worker can miss the stop signal.
+before replacing 1.37.0 containers. The API can still miss the stop signal
+even though the recipe uses `exec` for the worker. Workers launched by older
+recipes can miss it too. If you supply the worker command through `sh -c`,
+use `exec uv run --no-dev python -m app.worker` so the shell hands the
+signal to the worker.
 
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host. The task role already supplies S3 credentials, so leave it unset.
 
@@ -445,8 +506,10 @@ Overlay authors: `EXTENSION_API_VERSION` is now 31.
 
 The services have no ECS Exec. Run a GeoLens maintenance script as a one-off
 task instead: the migrate task definition with its command replaced, on the
-app service's network. Nothing else runs in that task, so no migration
-either. Run these with the stack's region as your AWS CLI region:
+app service's network. With `separate_runtime_role = true`, also add
+`{"name":"bootstrap","command":["-c","true"]}` to the `containerOverrides`
+array so a maintenance command skips role reconciliation. Run these with
+the stack's region as your AWS CLI region.
 
 ```sh
 cluster=$(terraform output -raw cluster_name)
@@ -520,8 +583,13 @@ fails on any of them (`reserved_env` in `variables.tf` has the full list):
   static keys (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`,
   `AWS_SECRET_ACCESS_KEY`), which would also win over the task role and defeat
   the keyless setup.
-- The database TLS mode and the role settings GeoLens holds to the one login:
-  `DATABASE_SSL_MODE`, `GEOLENS_MIGRATION_DB_ROLE` and `GEOLENS_RUNTIME_DB_ROLE`.
+- The recipe sets `DATABASE_SSL_MODE` and reserves `GEOLENS_MIGRATION_DB_ROLE`
+  and `GEOLENS_RUNTIME_DB_ROLE`. With separate logins it also reserves
+  `POSTGRES_USER`, `POSTGRES_PASSWORD`, `PGPASSWORD`,
+  `GEOLENS_RUNTIME_DB_PASSWORD`, `GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING`,
+  `MIGRATION_DATABASE_URL_OVERRIDE` and `TILE_DATABASE_URL_OVERRIDE`.
+  Leave `GEOLENS_TENANCY_MODE` unset or set it to `single_tenant` in
+  `extra_env`.
 - `PUBLIC_APP_URL`, `PUBLIC_API_URL` and `UPLOAD_MAX_SIZE_MB`, which come from
   `public_app_url` and `upload_max_size_mb` because the frontend edge needs
   them too.
@@ -541,8 +609,8 @@ instead, running its script as described in
 
 Secrets are read when a task starts. After rotating a secret named in
 `extra_secrets`, bump `extra_secrets_revision` and apply: that changes every
-task definition and rolls the services onto the new value. The recipe's own
-secret needs no bump, its version is pinned into the task definitions. A
+task definition and rolls the services onto the new value. The recipe pins
+its own secret versions into the task definitions, so they need no bump. A
 secret under a customer-managed KMS key works too; the execution role is
 granted decrypt on that key.
 
@@ -643,10 +711,8 @@ Every shortcut is marked with a `# ponytail:` comment naming its ceiling.
   can pull images from ghcr.io, and their security group only accepts port 8080
   from the load balancer. A NAT gateway costs about $32 a month and buys you
   private task IPs.
-- The RDS master user is both the migration and application login. The recipe
-  does not run the managed-Postgres role reconciler that the `geolens-backup`
-  image carries from 1.35.0; keep each organization on its own RDS instance as
-  described above.
+- The RDS master runs migrations. It also runs the application unless you
+  [enable a separate login](#database-logins).
 - One task role is shared by every container, which lets titiler write to the
   bucket even though it only reads.
 - The database is single-AZ unless `db_high_availability` is set, and the cache
@@ -681,7 +747,9 @@ with synthetic data before relying on a backup. Section 3 of the
 covers managed PostgreSQL. The steps below keep Terraform and ECS on the
 restored database.
 
-1. Record both services' desired counts and suspend any scaling policies.
+1. Record the source's image tags and `separate_runtime_role` setting
+   alongside the recovery point. Record both services' desired counts and
+   suspend any scaling policies.
    After draining jobs, set the app and worker counts to zero. Wait for
    both services to stabilize and confirm that no tasks or other writers
    remain. Record the recovery time in UTC. In a real incident, choose a
@@ -706,7 +774,10 @@ restored database.
    Match the source's class, encryption, availability and retention
    settings. For the single-AZ trial, use the following with the source
    identifier, new identifier, UTC point, subnet group and security group
-   taken from your private inventory.
+   taken from your private inventory. For the production example, add
+   `--deletion-protection --backup-retention-period 14 --copy-tags-to-snapshot`
+   to the restore command. Verify the restored instance's `Deployment` tag
+   and protection settings before changing the binding.
 
    ```bash
    aws rds restore-db-instance-to-point-in-time \
@@ -723,8 +794,10 @@ restored database.
    Preserve delete markers for objects absent at that point. Compare
    checksums with the backup. An unversioned bucket needs an independent
    copy. Keep the original instance and object versions for rollback.
-4. Save any existing `recovery_override.tf` outside the recipe. In the
-   recovery copy, create or update that file with the restored instance's
+4. Match `separate_runtime_role` and the image tags to the selected backup
+   before planning. For a backup taken before the login switch, set the
+   flag to `false`. Save any existing `recovery_override.tf` outside the
+   recipe. In the recovery copy, create or update it with the restored instance's
    `DBInstanceIdentifier`. If `skip_final_snapshot = false`, choose a
    unique final snapshot name unused in this account and region. Keep
    that name fixed across runs. RDS has no future snapshot name to import,
@@ -756,9 +829,12 @@ restored database.
    }
    ```
 
-   Terraform ignores the app service's live count but reconciles the
-   worker count. Keep the worker stopped through the cutover with this
-   temporary `worker_hold_override.tf` in the same directory.
+   Terraform ignores the existing app service's desired count. Its
+   Application Auto Scaling target controls the count even when the
+   configured minimum and maximum are equal. Leave that target unchanged
+   and keep scaling policies suspended. Terraform reconciles the worker
+   count on every apply, so keep the worker stopped with this temporary
+   `worker_hold_override.tf` in the same directory.
 
    ```hcl
    resource "aws_ecs_service" "worker" {
@@ -780,15 +856,18 @@ restored database.
    password and storage autoscaling changes on the restored instance.
    Check that the plan sets `final_snapshot_identifier` to the chosen
    name when taking a final snapshot and leaves it unset when skipping it.
-   Both services must stay at zero until you resume them.
-   The new endpoint must update the Secrets Manager version, replace
+   Both services must stay at zero until you resume them. Stop if the plan
+   replaces a service or changes the app scaling target.
+   The new endpoint must update each generated secret version, replace
    the three task definitions and rerun the migration before the
    services roll. Apply only the reviewed plan with
    `terraform apply cutover.tfplan`. Confirm the migration exited zero.
    Move `recovery_import.tf` outside the recipe once the import succeeds.
    Keep `recovery_override.tf` in place.
-6. Check the migration log. Match `terraform output -raw database_endpoint`
-   to the selected RDS address. Verify the same host in the secret version
+6. Check the migration log. With separate logins, confirm that `bootstrap`
+   ran against the selected RDS instance and exited zero, and that the app
+   and worker DSNs use `geolens_app`. Match `terraform output -raw database_endpoint`
+   to the selected RDS address. Verify the same host in each secret version
    pinned by the app, worker and migrate task definitions without printing
    the DSN. Restrict access to the operator and restore only the app's
    saved count in ECS. Once the app is healthy, [review restored retention
@@ -823,15 +902,19 @@ and delete markers that match the source. Verify the object checksums.
    override, set `ignore_changes = [engine_version]` and pin a separate,
    unused final snapshot name for the source (`null` when skipping
    snapshots). Keep the override on future runs.
-3. Run `terraform plan -out=rollback.tfplan`. Require exactly one source
-   import if unbound, otherwise none. Keep both counts at zero and reject
+3. Restore the original instance's recorded `separate_runtime_role` setting
+   and image tags before running `terraform plan -out=rollback.tfplan`.
+   Require exactly one source import if unbound, otherwise none.
+   Keep both counts at zero and reject
    any database, bucket or network creation, replacement or deletion.
    Check the source's final snapshot setting as in step 5. Review
    password and storage changes. An endpoint change must update
-   the pinned secret and task definitions and rerun the migration.
+   all pinned DSNs and task definitions and rerun the migration.
    Run `terraform apply rollback.tfplan` only after review. Move any
-   completed import file out. Verify migration success and repeat step 6
-   against the source before reopening traffic.
+   completed import file out. For a source with separate logins, confirm
+   that the reconciler succeeded against the source endpoint and that the
+   app and worker use `geolens_app`. Verify migration success and repeat
+   step 6 against the source before reopening traffic.
 
 Record who will retire the instance outside Terraform and when. After
 checks pass, verify its `DbiResourceId` and retire it separately. Wait
@@ -841,9 +924,11 @@ state. Follow the [sweep procedure](../README.md#validating-a-recipe-change)
 for both inventories. After rollback, also check the restored instance by
 its recorded ID since neither inventory may include it.
 
-The production profile still needs its own restore and export rehearsal
-before it holds real data. Import the export into a clean installation
-and check which data and application settings it carries.
+Rehearse recovery with your own storage, DNS and state backend before
+accepting real data. Test exports separately by importing them into an
+empty installation. The [GeoJSON check](#validated) preserved feature
+names and coordinates and assigned a new dataset ID. Use a database
+backup and matching files to recover the application.
 
 ### Retention and deletion
 
@@ -892,7 +977,7 @@ terraform destroy
 What the defaults do on destroy: RDS takes a final snapshot and is then
 deleted (`skip_final_snapshot = true` skips the snapshot), the bucket is
 deleted only if it is empty (`s3_force_destroy = true` deletes it with its
-objects), and the Secrets Manager secret enters a seven-day recovery window.
+objects), and each Secrets Manager secret enters a seven-day recovery window.
 Nothing stops the database from going. On an install you care about, set
 `deletion_protection = true` so destroy refuses the database until you turn
 it off.
@@ -907,6 +992,51 @@ as you need it, then remove it and any retained automated backups separately.
 Apply the state bucket's retention policy to every state version as well.
 
 ## Validated
+
+### Separate database login
+
+On 2026-12-28 in us-east-1, a disposable stack used the production profile
+with GeoLens 1.37.0, TiTiler 2.5.1 and private RDS PostgreSQL 17.9. The
+load balancer accepted only the operator's address. HTTP redirected to
+HTTPS with a 301. The trial used an imported test certificate, local
+hostname resolution and private local Terraform state. Public DNS and
+the remote state backend remain untested.
+
+With both services stopped, the trial verified a point-in-time restore
+and seven S3 objects before enabling `separate_runtime_role` in place.
+Bootstrap and Alembic both exited zero. Both services stayed at zero
+tasks until explicitly restarted. The first failed health sample and
+the next 200 were 25 minutes 50 seconds apart, including the restore.
+All 15 application sessions used `geolens_app` and their addresses matched
+the API and worker tasks. The original features and tile still served,
+fresh ingestion passed and the next plan proposed no changes. Importing
+the GeoJSON export into an empty Azure catalog preserved both point
+locations and names under a new dataset ID.
+
+The next rehearsal restored 16 S3 objects and a second point-in-time
+copy of RDS. With writers stopped, the trial rotated only the runtime
+password, then switched to the copy. After verifying fresh uploads, it
+removed those two test datasets and checked every original object and
+delete marker before returning to the source. Both switches kept the
+same image versions and separate logins. On each database, bootstrap
+and Alembic exited zero, the API and worker connected as `geolens_app`,
+old and new layers served through the edge and the next plan was empty.
+The health interruptions lasted 30 minutes 50 seconds for the restore
+and rotation and 11 minutes 10 seconds for the return. These times
+include the rehearsal checks.
+
+The revised idle worker exited zero on all three stops in 25 to 28
+seconds. The previous worker exited 137 after 61 seconds. The API
+exited 137 on all four stops, so drain requests before replacing it.
+
+Teardown removed the two detached copies and the source. All three
+encrypted final snapshots reached 100%. After matching each snapshot to
+its database ID, the trial removed those synthetic snapshots and the
+dedicated test certificate. Terraform state was empty. Sweeps against
+the cutover, return and combined inventories found only the two secrets
+scheduled for deletion after their seven-day recovery windows.
+
+### Earlier shared-login runs
 
 Deployed, smoke tested and destroyed against a real AWS account three times
 on 2026-09-07 with GeoLens 1.18.1. The first run proved the data path: dataset
@@ -932,8 +1062,7 @@ next (#53). The tasks moved to ARM64 and came back healthy, the api accepted
 the generated `SECRET_ENCRYPTION_KEY` at boot, a vector and a raster dataset
 ingested through the load balancer and the raster rendered in the browser,
 and the bucket refused a plain-HTTP request while serving HTTPS. The stack
-was then destroyed. The production profile has only been statically validated; it
-has not been applied or restore-tested in AWS.
+was then destroyed.
 
 On 2026-10-16 in us-east-1, with the cache on, a stack applied from the
 previous recipe at GeoLens 1.24.0 was upgraded in place to this one at

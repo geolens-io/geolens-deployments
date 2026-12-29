@@ -250,9 +250,13 @@ until you deliberately retire that database.
 Before starting either service, even when switching back to the source,
 verify that migration, runtime and tile connections reach the selected
 database. Check each pooler's actual backend without printing credentials.
-With a shared login, `TILE_DATABASE_URL_OVERRIDE` takes precedence for
-tiles. Verify its target or remove it from `extra_env` or `extra_secrets`.
-With separate logins, leave it unset and confirm that the role reconciler
+If `extra_env` or `extra_secrets` sets `TILE_DATABASE_URL_OVERRIDE`, it
+takes precedence for tiles. Point it at the selected database and verify
+the tile login's grants. Preserve any dedicated tile login. Multi-tenant
+mode requires one distinct from the runtime login.
+
+With `separate_runtime_role = true`, the recipes support only single-tenant
+mode. Leave the tile override unset and confirm that the role reconciler
 succeeded on the selected database. Follow the [cache and startup checks](../clouds/README.md#before-starting-workers-after-a-restore).
 
 Before reopening writes, verify the running image tags and database

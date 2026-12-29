@@ -115,10 +115,14 @@ Keep the API, workers and tile seeders stopped. Verify the migration
 succeeded on the selected database and the schema and images match the
 backup. Even when switching back to the source, verify that migration,
 runtime and tile connections reach the selected database. Check the actual
-backend of each pooler without printing credentials. With a shared login,
-`TILE_DATABASE_URL_OVERRIDE` takes precedence for tiles. Remove it or
-verify its target before startup. With separate migration and runtime
-logins, leave it unset.
+backend of each pooler without printing credentials.
+
+`TILE_DATABASE_URL_OVERRIDE` takes precedence for tiles. If set, point it
+at the selected database and verify the tile login's grants before startup.
+Multi-tenant installations require a tile login distinct from the runtime
+login. Keep any dedicated tile login on single-tenant installations too.
+The recipes' single-tenant `separate_runtime_role = true` configuration
+uses the runtime login for tiles and requires this override to stay unset.
 
 For a manual logical restore on 1.38 (unreleased), once migration 0114
 has run, the database owner must [pause row retention](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#pause-row-retention-after-a-manual-logical-restore)

@@ -236,11 +236,13 @@ Both are required together: the module refuses a certificate without an
 `public_app_url` in the same apply: it drives the S3 CORS origin and the URLs
 the api hands out, and a mismatch breaks browser uploads.
 
-## Upgrading GeoLens
+## Updating the recipe
 
 The worker command now uses `exec`. Applying this recipe to an existing
 stack replaces the running worker even if image tags and database logins
 stay the same. Drain its queue first.
+
+## Upgrading GeoLens
 
 Bump `geolens_version` and apply. A stack that leaves it at the recipe default
 moves to the newest validated release on its next apply, so pin it in
@@ -832,11 +834,12 @@ restored database.
    `terraform apply cutover.tfplan`. Confirm the migration exited zero.
    Move `recovery_import.tf` outside the recipe once the import succeeds.
    Keep `recovery_override.tf` in place.
-6. Check the migration log. Match `terraform output -raw database_endpoint`
+6. Check the migration log. With separate logins, confirm that `bootstrap`
+   ran against the selected RDS instance and exited zero, and that the app
+   and worker DSNs use `geolens_app`. Match `terraform output -raw database_endpoint`
    to the selected RDS address. Verify the same host in each secret version
    pinned by the app, worker and migrate task definitions without printing
-   the DSNs. With separate logins, also check that `bootstrap` used this
-   host and exited zero, and that the app and worker DSNs use `geolens_app`.
+   the DSN.
    Move `worker_hold_override.tf` outside the recipe. Restore both saved
    counts in ECS and resume the scaling policies. Wait for both
    services to stabilize, then check

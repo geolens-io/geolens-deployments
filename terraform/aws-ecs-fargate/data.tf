@@ -58,6 +58,9 @@ resource "aws_db_instance" "this" {
   storage_type          = "gp3"
   storage_encrypted     = true
 
+  # ponytail: migrations, the API and the worker share the RDS master login
+  # by default. Keep one organization per instance. Set separate_runtime_role
+  # to give the API and worker their own login.
   db_name  = "geolens"
   username = "geolens"
   password = random_password.db.result

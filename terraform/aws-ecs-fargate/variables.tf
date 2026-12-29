@@ -34,7 +34,7 @@ variable "region" {
 }
 
 variable "geolens_version" {
-  description = "GeoLens release tag for the api, worker and frontend images."
+  description = "GeoLens release tag for the api, worker, frontend and optional backup image."
   type        = string
   default     = "1.37.0"
 }

@@ -86,12 +86,21 @@ RDS requires TLS, so set `DATABASE_SSL_MODE=require`.
 ### ECS database boundary
 
 Keep one private RDS instance per organization. By default, ECS uses the
-master login `geolens` for migrations and for the API and worker. For a
-single-tenant stack on a stable GeoLens release from 1.37.0 onward, the
-[recipe](../terraform/aws-ecs-fargate/README.md#database-logins) accepts
-`separate_runtime_role = true`. It stays off even in the production profile
-unless you enable it. The separate login has not been tested on a live
-AWS stack.
+master login `geolens` for migrations and for the API and worker. The GeoLens
+1.35 and 1.36 backup images include the role helper. The
+[recipe](../terraform/aws-ecs-fargate/README.md#database-logins) requires
+a single-tenant stack on a stable GeoLens release of 1.37.0 or later for
+`separate_runtime_role = true`. The flag defaults to false even in the
+production profile. The [ECS rehearsal](../terraform/aws-ecs-fargate/README.md#validated)
+switched an existing stack to separate logins with all writers stopped.
+
+Before switching an existing stack or rotating the runtime password, pause
+new work, drain requests and jobs, then stop all writers. Record the UTC
+recovery point. Record matching S3 object versions or copy the objects if
+versioning is off. Wait for RDS `LatestRestorableTime` to reach that point
+and verify you can restore both the database and the objects before enabling
+the flag or running bootstrap. Reconciliation transfers ownership in `data`
+and revokes `PUBLIC CONNECT`. Give other required logins explicit access first.
 
 For a manual deployment, run `/scripts/init-db.sh` from the matching
 `ghcr.io/geolens-io/geolens-backup` image inside the VPC. Override its
@@ -114,9 +123,6 @@ pool uses that runtime DSN. Keep `PGPASSWORD` and
 `GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING` unset and set
 `GEOLENS_API_RUN_MIGRATIONS=false` on the API and worker.
 
-Back up and stop writers before switching an existing stack or rotating
-the runtime password. Reconciliation transfers ownership in `data` and
-revokes `PUBLIC CONNECT`. Give other required logins explicit access first.
 After a restore, point both DSNs and the bootstrap host at the selected
 database and rerun bootstrap and migrations before restarting writers.
 Keep the master password, AWS credentials and Terraform state with operators.
@@ -486,10 +492,11 @@ manual deployment, remove the old `MALLOC_ARENA_MAX=2` setting from
 TiTiler and check that an upload still produces a tile.
 
 Pause new work and [drain requests and jobs](README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and workers launched by older
-recipes can miss the stop signal. If you supply the worker command through
-`sh -c`, use `exec uv run --no-dev python -m app.worker` so the shell
-hands the signal to the worker.
+before replacing 1.37.0 containers. The API can still miss the stop signal
+even though the recipe uses `exec` for the worker. Workers launched by older
+recipes can miss it too. If you supply the worker command through `sh -c`,
+use `exec uv run --no-dev python -m app.worker` so the shell hands the
+signal to the worker.
 
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
 

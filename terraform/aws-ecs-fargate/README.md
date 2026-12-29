@@ -136,11 +136,14 @@ access in the plan review if you keep it. Restrict Terraform state, AWS
 credentials and the master password to operators.
 
 Set `separate_runtime_role = true` for a dedicated `geolens_app` login on a
-single-tenant stack running a stable GeoLens release from 1.37.0 onward. Keep
-each organization on its own RDS instance. On a fresh install, set the flag
-before the first apply. The migrate task runs `/scripts/init-db.sh` from the
-matching `geolens-backup` image against the private RDS endpoint over TLS. It
-creates the extensions and schemas and runs the
+single-tenant stack. Keep each organization on its own RDS instance. The
+GeoLens 1.35 and 1.36 backup images include the role helper, but this recipe
+requires a stable release of 1.37.0 or later to enable the flag.
+
+On a fresh install, set the flag before the first apply. The migrate task
+runs `/scripts/init-db.sh` from the matching `geolens-backup` image against
+the private RDS endpoint over TLS. It creates the extensions and schemas
+and runs the
 [role reconciler](https://github.com/geolens-io/geolens/blob/v1.37.0/RUNBOOK.md#single-tenant-least-privilege-database-runtime-role).
 Alembic runs as `geolens` only after bootstrap succeeds.
 
@@ -153,9 +156,13 @@ Keep both secrets out of `extra_secrets`.
 
 #### Switching an existing stack
 
-1. Upgrade to a supported release first. Take a verified backup and
-   [stop writers](#backups-and-restore) as in step 1 below. Use step 4's
-   `worker_hold_override.tf` to keep the worker stopped during the apply.
+1. Upgrade to a supported release first. Pause new work, drain requests and
+   jobs, then [stop writers](#backups-and-restore) as in restore step 1.
+   Record the UTC recovery point and matching S3 object versions. Copy the
+   objects separately if the bucket is unversioned. Wait for RDS
+   `LatestRestorableTime` to reach that point and verify you can restore
+   both the database and the objects. Use `worker_hold_override.tf` from
+   restore step 4 to keep the worker stopped during the apply.
    The reconciler transfers ownership of existing `data` relations and
    revokes database `CONNECT` from `PUBLIC`. Grant any other required logins
    explicit access first. It refuses to adopt an unmarked `geolens_app`.
@@ -460,10 +467,11 @@ The recipe no longer sets `MALLOC_ARENA_MAX` on TiTiler. Check any custom
 container definitions for a leftover cap of 2.
 
 Pause new work and [drain requests and jobs](../../clouds/README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and workers launched by older
-recipes can miss the stop signal. If you supply the worker command through
-`sh -c`, use `exec uv run --no-dev python -m app.worker` so the shell
-hands the signal to the worker.
+before replacing 1.37.0 containers. The API can still miss the stop signal
+even though the recipe uses `exec` for the worker. Workers launched by older
+recipes can miss it too. If you supply the worker command through `sh -c`,
+use `exec uv run --no-dev python -m app.worker` so the shell hands the
+signal to the worker.
 
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host. The task role already supplies S3 credentials, so leave it unset.
 
@@ -734,7 +742,10 @@ restored database.
    Match the source's class, encryption, availability and retention
    settings. For the single-AZ trial, use the following with the source
    identifier, new identifier, UTC point, subnet group and security group
-   taken from your private inventory.
+   taken from your private inventory. For the production example, add
+   `--deletion-protection --backup-retention-period 14 --copy-tags-to-snapshot`
+   to the restore command. Verify the restored instance's `Deployment` tag
+   and protection settings before changing the binding.
 
    ```bash
    aws rds restore-db-instance-to-point-in-time \
@@ -878,9 +889,11 @@ state. Follow the [sweep procedure](../README.md#validating-a-recipe-change)
 for both inventories. After rollback, also check the restored instance by
 its recorded ID since neither inventory may include it.
 
-The production profile still needs its own restore and export rehearsal
-before it holds real data. Import the export into a clean installation
-and check which data and application settings it carries.
+Rehearse recovery with your own storage, DNS and state backend before
+accepting real data. Test exports separately by importing them into an
+empty installation. The [GeoJSON check](#validated) preserved feature
+names and coordinates and assigned a new dataset ID. Use a database
+backup and matching files to recover the application.
 
 ### Retention and deletion
 
@@ -945,9 +958,50 @@ Apply the state bucket's retention policy to every state version as well.
 
 ## Validated
 
-The AWS runs below used the shared database login and the previous worker
-command. The separate login and worker signal handling have only been
-tested locally with GeoLens 1.37.0 and PostgreSQL 17.
+### Separate database login
+
+On 2026-12-28 in us-east-1, a disposable stack used the production profile
+with GeoLens 1.37.0, TiTiler 2.5.1 and private RDS PostgreSQL 17.9. The
+load balancer accepted only the operator's address. HTTP redirected to
+HTTPS with a 301. The trial used an imported test certificate, local
+hostname resolution and private local Terraform state. Public DNS and
+the remote state backend remain untested.
+
+With both services stopped, the trial verified a point-in-time restore
+and seven S3 objects before enabling `separate_runtime_role` in place.
+Bootstrap and Alembic both exited zero. Both services stayed at zero
+tasks until explicitly restarted. The first failed health sample and
+the next 200 were 25 minutes 50 seconds apart, including the restore.
+All 15 application sessions used `geolens_app` and their addresses matched
+the API and worker tasks. The original features and tile still served,
+fresh ingestion passed and the next plan proposed no changes. Importing
+the GeoJSON export into an empty Azure catalog preserved both point
+locations and names under a new dataset ID.
+
+The next rehearsal restored 16 S3 objects and a second point-in-time
+copy of RDS. With writers stopped, the trial rotated only the runtime
+password, then switched to the copy. After verifying fresh uploads, it
+removed those two test datasets and checked every original object and
+delete marker before returning to the source. Both switches kept the
+same image versions and separate logins. On each database, bootstrap
+and Alembic exited zero, the API and worker connected as `geolens_app`,
+old and new layers served through the edge and the next plan was empty.
+The health interruptions lasted 30 minutes 50 seconds for the restore
+and rotation and 11 minutes 10 seconds for the return. These times
+include the rehearsal checks.
+
+The revised idle worker exited zero on all three stops in 25 to 28
+seconds. The previous worker exited 137 after 61 seconds. The API
+exited 137 on all four stops, so drain requests before replacing it.
+
+Teardown removed the two detached copies and the source. All three
+encrypted final snapshots reached 100%. After matching each snapshot to
+its database ID, the trial removed those synthetic snapshots and the
+dedicated test certificate. Terraform state was empty. Sweeps against
+the cutover, return and combined inventories found only the two secrets
+scheduled for deletion after their seven-day recovery windows.
+
+### Earlier shared-login runs
 
 Deployed, smoke tested and destroyed against a real AWS account three times
 on 2026-09-07 with GeoLens 1.18.1. The first run proved the data path: dataset
@@ -973,8 +1027,7 @@ next (#53). The tasks moved to ARM64 and came back healthy, the api accepted
 the generated `SECRET_ENCRYPTION_KEY` at boot, a vector and a raster dataset
 ingested through the load balancer and the raster rendered in the browser,
 and the bucket refused a plain-HTTP request while serving HTTPS. The stack
-was then destroyed. The production profile has only been statically validated; it
-has not been applied or restore-tested in AWS.
+was then destroyed.
 
 On 2026-10-16 in us-east-1, with the cache on, a stack applied from the
 previous recipe at GeoLens 1.24.0 was upgraded in place to this one at

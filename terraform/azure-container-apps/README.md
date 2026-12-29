@@ -589,8 +589,16 @@ These 1.37 figures exclude direct clients and operations. Under the
 4 direct exports, plus 8 worker connections with one import and both
 listeners. That makes 19 per revision. Two fully active 1.38 revisions
 would need 38 before operations or other clients, exceeding the 35
-ordinary slots. This is a planning estimate. Avoid overlap or choose a
-larger tier before testing the new images.
+ordinary slots. Avoid overlap or choose a larger tier before testing the
+new images.
+
+These 1.38 figures are for sizing only. The one-connection worker pool
+with zero overflow is too small for workspace exports. Even with
+`worker_concurrency=1`, a table export can hold at least three ORM
+connections at once for the snapshot, table reader and schema checker.
+Before testing exports, increase the worker pool and leave room for
+overlapping jobs. Setting `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` in `extra_env`
+affects both apps, so recalculate the API and worker budgets together.
 
 GeoLens 1.26.0 holds no readiness connection, so it uses one fewer in each
 process. The cost is one tile render at a time in the api. B1ms has room for

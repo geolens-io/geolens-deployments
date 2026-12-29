@@ -247,10 +247,13 @@ with the stack inputs on every subsequent run. An apply without it could
 revert the database name or plan a replacement. Keep `prevent_destroy`
 until you deliberately retire that database.
 
-Before starting either service, verify the migration and runtime connections
-use the selected endpoint. With separate logins, confirm that the role
-reconciler succeeded there. Follow the [cache and startup checks](../clouds/README.md#before-starting-workers-after-a-restore)
-even if you switch back to the source.
+Before starting either service, even when switching back to the source,
+verify that migration, runtime and tile connections reach the selected
+database. Check each pooler's actual backend without printing credentials.
+With a shared login, `TILE_DATABASE_URL_OVERRIDE` takes precedence for
+tiles. Verify its target or remove it from `extra_env` or `extra_secrets`.
+With separate logins, leave it unset and confirm that the role reconciler
+succeeded on the selected database. Follow the [cache and startup checks](../clouds/README.md#before-starting-workers-after-a-restore).
 
 Before reopening writes, verify the running image tags and database
 migration revision against the selected release. Check the new endpoint,

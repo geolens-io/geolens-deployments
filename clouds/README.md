@@ -58,7 +58,8 @@ Two other paths exist and are usually less work:
 
 GeoLens 1.38 is unreleased. Keep existing installations on 1.37 until
 your deployment path has passed a staging rehearsal. A 1.37 worker can
-still delete rows under a paused retention policy or put account names
+delete rows by column name alone before migration 0114 pauses retention
+or if an old API saves the rule again. It can also put account names
 back into analysis lineage. **Stop every old worker before migration 0114**
 and keep them stopped even if a later migration fails.
 
@@ -112,7 +113,12 @@ Plan a maintenance window if you cannot control which versions serve traffic.
 
 Keep the API, workers and tile seeders stopped. Verify the migration
 succeeded on the selected database and the schema and images match the
-backup.
+backup. Even when switching back to the source, verify that migration,
+runtime and tile connections reach the selected database. Check the actual
+backend of each pooler without printing credentials. With a shared login,
+`TILE_DATABASE_URL_OVERRIDE` takes precedence for tiles. Remove it or
+verify its target before startup. With separate migration and runtime
+logins, leave it unset.
 
 For a manual logical restore on 1.38 (unreleased), once migration 0114
 has run, the database owner must [pause row retention](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#pause-row-retention-after-a-manual-logical-restore)
@@ -217,6 +223,9 @@ same time, including surge replicas. These estimates use the 1.38 defaults.
   concurrent import. Allow 13 for the ORM, 3 for the queue, 1 for readiness,
   1 per concurrent import and 2 listeners. Keep an `ingest` worker. It
   starts a separate one-slot export consumer even at `WORKER_CONCURRENCY=1`.
+  A workspace table export can hold at least three ORM connections at
+  once for the snapshot, table reader and schema checker. Leave room in
+  the worker pool for overlapping jobs.
   Never add `workspace` to `WORKER_QUEUES` yourself. Other workers need
   only one listener. `DB_USE_EXTERNAL_POOLER=true` disables both listeners.
   Count the pooler's server connections and clients that bypass it separately.

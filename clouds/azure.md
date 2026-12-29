@@ -238,18 +238,26 @@ so an upload through the api that takes longer fails; see
 **Database connections.** B1ms has 35 usable slots. With the
 [1.38 image defaults](README.md#planning-for-138-unreleased) (unreleased),
 one API process and one ingest worker running one import can use
-`25 + 20 = 45` slots before operations. Choose a larger tier or apply the
+`25 + 20 = 45` slots before operations. For comparison, the
 [recipe's B1ms settings](../terraform/azure-container-apps/README.md#database-connections)
-to one replica of each app.
+for 1.37 use one replica of each app.
 
-- On the API set `UVICORN_WORKERS=1`, `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0`,
+- The API uses `UVICORN_WORKERS=1`, `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0`,
   `TILE_POOL_MIN_SIZE=1` and `TILE_POOL_MAX_SIZE=1`.
-- On the worker set `WORKER_CONCURRENCY=1`, `DB_POOL_SIZE=1` and `DB_MAX_OVERFLOW=0`.
+- The worker uses `WORKER_CONCURRENCY=1`, `DB_POOL_SIZE=1` and `DB_MAX_OVERFLOW=0`.
 
-With those settings, budget 11 API slots and 8 worker slots for 1.38.
+For sizing only, those settings give 11 API slots and 8 worker slots for 1.38.
 Reserve two more for operations and count other clients and surge replicas.
 Two fully active revisions of both apps need `2 × 19 + 2 = 40` slots
 before other clients. Avoid that overlap on B1ms.
+
+The one-connection worker pool with no overflow is too small for 1.38
+workspace exports. Even at `WORKER_CONCURRENCY=1`, a table export can hold
+at least three ORM connections at once for the snapshot, table reader
+and schema checker. Before testing exports, increase the worker pool,
+leave room for overlapping jobs and recalculate the connection budget.
+Setting `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` in the recipe's `extra_env`
+changes both the API and worker pools. Choose a larger tier if needed.
 
 Leave `UVICORN_MAX_REQUESTS` unset on B1ms.
 GeoLens 1.35 and 1.37 ignore it with a single process. Older images could

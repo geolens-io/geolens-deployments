@@ -57,6 +57,11 @@ recipe is what proves the prose.
 
 ## Validating a recipe change
 
+The procedure below covers upgrades through 1.37. Neither recipe can
+[upgrade to 1.38](../clouds/README.md#before-a-138-upgrade) (unreleased)
+yet. Before testing a new pin, the recipe must be able to stop every old
+worker and verify that none can restart before or during migration.
+
 A change to what an apply creates, or to the settings a container ends up
 with, is tried on a real account before it merges. The run upgrades a stack in
 place, since that is what an operator does, and leaves nothing behind.
@@ -223,8 +228,9 @@ directory alone still targets the same remote state.
 
 Follow the [AWS](aws-ecs-fargate/README.md#backups-and-restore) or
 [Azure](azure-container-apps/README.md#backups-and-restore) steps.
-Once the apps stop, pin `geolens_version` and `titiler_version` in the
-recovery copy before planning the cutover. Check the planned images,
+Once the apps stop, set `geolens_version`, `titiler_version` and
+`separate_runtime_role` in the recovery copy to match the backup. Use
+`false` for a backup taken with the shared login. Check the planned images,
 including the migration image, against the selected backup. Rebinding
 triggers migrations on the next apply, so newer recipe defaults could
 upgrade the restored database again. If a newer migration touched
@@ -240,6 +246,18 @@ Keep the private [override file](https://developer.hashicorp.com/terraform/langu
 with the stack inputs on every subsequent run. An apply without it could
 revert the database name or plan a replacement. Keep `prevent_destroy`
 until you deliberately retire that database.
+
+Before starting either service, even when switching back to the source,
+verify that migration, runtime and tile connections reach the selected
+database. Check each pooler's actual backend without printing credentials.
+If `extra_env` or `extra_secrets` sets `TILE_DATABASE_URL_OVERRIDE`, it
+takes precedence for tiles. Point it at the selected database and verify
+the tile login's grants. Preserve any dedicated tile login. Multi-tenant
+mode requires one distinct from the runtime login.
+
+With `separate_runtime_role = true`, the recipes support only single-tenant
+mode. Leave the tile override unset and confirm that the role reconciler
+succeeded on the selected database. Follow the [cache and startup checks](../clouds/README.md#before-starting-workers-after-a-restore).
 
 Before reopening writes, verify the running image tags and database
 migration revision against the selected release. Check the new endpoint,

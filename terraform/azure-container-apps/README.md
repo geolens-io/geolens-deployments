@@ -8,6 +8,10 @@ This is a community recipe, maintained on a best-effort basis like the Helm
 chart. Docker Compose is still the primary documented install path.
 [`clouds/azure.md`](../../clouds/azure.md) is the manual counterpart.
 
+For an existing installation, [check the upgrade path](#upgrading-geolens)
+before applying. Keep 1.37 pinned. This recipe cannot safely install the
+unreleased 1.38 over a running 1.37 stack.
+
 ## What it deploys
 
 ```
@@ -184,10 +188,20 @@ login and the job skips role reconciliation.
 
 ## Upgrading GeoLens
 
-Bump `geolens_version` and apply. A stack that leaves it at the recipe default
-moves to the newest validated release on its next apply, so pin it in
-`terraform.tfvars`, and take a 1.26 stack through 1.27.1 before any later
-release (see the 1.29.0 note below). The migrate job's image changes, so the
+Upgrading to 1.38 (unreleased) is blocked. Do not override
+`geolens_version`. `worker_replicas` must be at least one and the migrate
+job runs before Container Apps replaces the worker revision. The old
+revision can keep running during the switch.
+Wait until the recipe can verify that every old worker has stopped and
+passes the [upgrade checks](../../clouds/README.md#before-a-138-upgrade)
+on a real account.
+
+For supported releases through 1.37, read the target version's notes.
+Take a 1.26 stack through 1.27.1 before any later release (see the
+1.29.0 note below). Pin `geolens_version` in `terraform.tfvars` before
+applying, or the next apply picks up the recipe default.
+
+The migrate job's image changes, so the
 migration runs again against the new image, and only then do the apps roll
 onto a new revision. Container Apps keeps the old revision serving until the
 new one is ready, but Terraform does not wait for that, so check it after an
@@ -557,7 +571,7 @@ images could stop the only process, so the plan still rejects that setting
 on B1ms. The api gets `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0` and a tile
 pool with `TILE_POOL_MIN_SIZE=1` and `TILE_POOL_MAX_SIZE=1`. The worker gets
 `DB_POOL_SIZE=worker_concurrency` and `DB_MAX_OVERFLOW=0`. `extra_env`
-overrides the pool settings. Per process the worst case is
+overrides the pool settings. For 1.37 the pool and queue budget starts at
 `DB_POOL_SIZE + DB_MAX_OVERFLOW + 3` for the job queue connector, plus one
 held for readiness probes, `TILE_POOL_MAX_SIZE` in the api and one connection
 that listens for jobs in the worker:
@@ -568,6 +582,23 @@ worker  1 replica   x (1 + 0 + 3 + 1 + 1)         =  6
 one revision                                      = 13
 a rolling revision runs old and new together      = 26   (limit 35)
 ```
+
+These 1.37 figures exclude direct clients and operations. Under the
+[1.38 sizing rules](../../clouds/README.md#planning-for-138-unreleased)
+(unreleased), the same B1ms settings give 11 API connections including
+4 direct exports, plus 8 worker connections with one import and both
+listeners. That makes 19 per revision. Two fully active 1.38 revisions
+would need 38 before operations or other clients, exceeding the 35
+ordinary slots. Avoid overlap or choose a larger tier before testing the
+new images.
+
+These 1.38 figures are for sizing only. The one-connection worker pool
+with zero overflow is too small for workspace exports. Even with
+`worker_concurrency=1`, a table export can hold at least three ORM
+connections at once for the snapshot, table reader and schema checker.
+Before testing exports, increase the worker pool and leave room for
+overlapping jobs. Setting `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` in `extra_env`
+affects both apps, so recalculate the API and worker budgets together.
 
 GeoLens 1.26.0 holds no readiness connection, so it uses one fewer in each
 process. The cost is one tile render at a time in the api. B1ms has room for
@@ -689,8 +720,8 @@ this as the sole IP restriction.
 
 1. Drain uploads and jobs so that the staging share holds no in-flight
    work. [Stop both Container Apps](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/stop?view=rest-resource-manager-containerapps-2025-01-01)
-   and wait until each reports `Stopped`. Pause any other writers. Take a
-   UTC recovery point and matching blob snapshots. For incident recovery
+   and wait until each reports `Stopped`. Pause tile seeders and other writers.
+   Take a UTC recovery point and matching blob snapshots. For incident recovery
    use backups from before the loss and account for later writes.
 2. Restore into the same resource group, delegated subnet and private
    DNS zone. Set `rg` to the group, `source` to the full server resource
@@ -752,7 +783,8 @@ this as the sole IP restriction.
 
 5. Confirm all three bindings in state point to the selected server.
    Stop if the plan would create, replace or delete the server, database,
-   network, storage or cache. Check the login and any password update.
+   network, storage or cache. Reject a plan that replaces or starts either
+   stopped app. Check the login and any password update.
    A restore can turn off storage auto-growth and clear `azure.extensions`.
    Confirm the plan keeps or restores auto-growth and all four entries
    (`POSTGIS,VECTOR,PG_TRGM,UNACCENT`). The new endpoint changes the secret and
@@ -762,21 +794,24 @@ this as the sole IP restriction.
    and TiTiler against the selected versions. With separate logins, also
    check the backup image tag and the init container's database host.
    Apply the reviewed plan with `terraform apply cutover.tfplan`.
-6. Confirm that `terraform output -raw database_fqdn` names the restored
+6. Confirm both apps still report `Stopped`. Verify that
+   `terraform output -raw database_fqdn` names the restored
    server. Confirm that the migrate job ran successfully with the expected
    image tag and that the migration revision matches the selected release.
    If a newer migration touched the rollback target, isolate that server
    and restore a fresh copy from the untouched pre-upgrade backup.
-   With separate logins, confirm that the role reconciler succeeded against
-   the selected server. Before starting either app, verify in Azure that
-   only the operator's address is allowed.
+   Check the host and login in the job and app secrets without printing
+   the URLs. The migration job uses `geolens`. With separate logins, verify
+   that the role reconciler succeeded on the selected server and both
+   apps use `geolens_app`. Otherwise both use `geolens`.
+   Complete the [cache checks](../../clouds/README.md#cache-checks-after-a-restore).
+   Verify in Azure that only the operator's address is allowed.
    [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
-   each stopped app and wait for healthy revisions. Repeat both access
-   checks and verify the running image tags on both apps before testing
-   the data. In the running api and worker,
-   compare the hostname in `DATABASE_URL_OVERRIDE` with the server's FQDN
-   in Azure. Confirm that both use `geolens_app` with separate logins,
-   or `geolens` otherwise. Never print the full URL. A manual secret
+   the frontend app first. Once it is healthy, repeat both access checks
+   and [review restored retention rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
+   Only then start the worker app and wait for a healthy revision.
+   Verify the running image tags and recheck the host and login in
+   `DATABASE_URL_OVERRIDE` on both apps before testing the data. A manual secret
    edit leaves Terraform and possibly running replicas on the old
    endpoint. Run the
    [cutover checks](../README.md#rehearsing-a-database-cutover)

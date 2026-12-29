@@ -9,6 +9,21 @@ console path, and read this page for what it is doing.
 [`examples/values-aws.yaml`](../examples/values-aws.yaml) is the EKS
 equivalent for the Helm chart.
 
+Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
+before migration 0114. On ECS, running and pending counts can both
+reach zero while a worker is still `STOPPING`. Block restarts and service
+rollback. Before scaling down, record every worker task ARN, including
+standalone tasks and tasks already stopping. Check both `RUNNING` and
+`STOPPED` desired statuses when listing tasks.
+
+Scale worker services to zero and stop standalone workers. Wait for
+`DescribeTasks` to return `lastStatus` of `STOPPED` for every ARN. If a
+lookup fails or a task is missing, hold the migration. List tasks again
+and repeat the stop and verification steps for any replacements. The
+[Terraform recipe](../terraform/aws-ecs-fargate/README.md#upgrading-geolens)
+cannot enforce that order. Keep 1.37 pinned until the procedure
+has been validated.
+
 The recipe's [Scaling section](../terraform/aws-ecs-fargate/README.md#scaling)
 lists its knobs and the alarms worth setting. By hand, the equivalents are an
 Application Auto Scaling target and target-tracking policy on the ECS service,
@@ -16,9 +31,10 @@ a worker service with its own desired count and a maximum storage threshold on
 the instance. Every app task and worker task holds database connections, and a
 rolling deploy runs old and new tasks together at the default 200% maximum, so
 check the [rollout budget](../terraform/aws-ecs-fargate/README.md#connections-during-a-deploy)
-before raising either count. With the default pools and two api processes,
-one app and one worker can use 72 connections. Overlap both services during
-a rollout and that ceiling reaches 144, before admin and migration sessions.
+before raising either count. The 1.37 pools, queue and probes alone can
+use 72 connections with two API processes and one worker. Overlapping
+both services doubles that to 144. The recipe also works out the 1.38
+budget with direct clients included.
 
 For a production deployment, use the recipe's
 [single-organization production profile](../terraform/aws-ecs-fargate/README.md#production-profile).
@@ -27,11 +43,15 @@ supported configuration for this recipe.
 
 ## Database: RDS for PostgreSQL
 
-A point-in-time restore creates a new endpoint. Stop writes, recover the
-matching S3 objects and update the database URL for the migration task,
-api and worker before resuming traffic. On Terraform-managed stacks, use
-the [RDS cutover procedure](../terraform/aws-ecs-fargate/README.md#backups-and-restore)
-to keep later applies on that endpoint.
+A point-in-time restore creates a new endpoint. For Terraform, follow
+the [RDS cutover procedure](../terraform/aws-ecs-fargate/README.md#backups-and-restore).
+For a manual restore, stop the app, workers, tile seeders and other
+writers. Recover the matching S3 objects. Use the GeoLens and TiTiler
+images and login settings recorded with the backup. Point the migration
+task, api and worker at the new endpoint. With [separate logins](#ecs-database-boundary),
+update the bootstrap host too and reconcile roles before migration.
+Run the migration task, then [check caches, retention and queued jobs](README.md#before-starting-workers-after-a-restore)
+before resuming service.
 
 Create an instance on PostgreSQL 15 or newer. 15 is the application floor: the
 baseline migration aborts below it with `GeoLens requires PostgreSQL 15+ (NULLS
@@ -64,10 +84,10 @@ it with `db_high_availability = true`.
 PostGIS is in the default RDS parameter group, and `pg_trgm`, `unaccent` and
 `vector` are available on those engine versions. None of them are created for
 you. For [separate database logins](#ecs-database-boundary), use the backup
-image below. For the default shared login, connect with `psql` as the master
-user and run the bootstrap SQL from the
-[cloud deployment guide](https://docs.getgeolens.com/guides/quickstart/cloud-deployment/):
-it creates the four extensions, the `catalog` and `data` schemas, and the
+image below. For a fresh database with the default shared login, connect
+with `psql` as the master user and run the SQL in
+[`STATEMENTS`](../terraform/aws-ecs-fargate/migrate.py).
+It creates the four extensions, the `catalog` and `data` schemas, and the
 `geolens_reader` role.
 
 ```bash
@@ -123,8 +143,8 @@ pool uses that runtime DSN. Keep `PGPASSWORD` and
 `GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING` unset and set
 `GEOLENS_API_RUN_MIGRATIONS=false` on the API and worker.
 
-After a restore, point both DSNs and the bootstrap host at the selected
-database and rerun bootstrap and migrations before restarting writers.
+For a [restore](#database-rds-for-postgresql), verify both DSNs and the
+bootstrap host before running the task.
 Keep the master password, AWS credentials and Terraform state with operators.
 
 ## Storage: S3

@@ -7,6 +7,10 @@ patch, and it pulls the published images straight from ghcr.io.
 This is a community recipe, maintained on a best-effort basis like the Helm
 chart. Docker Compose is still the primary documented install path.
 
+For an existing installation, [check the upgrade path](#upgrading-geolens)
+before applying. Keep 1.37 pinned. This recipe cannot safely install the
+unreleased 1.38 over a running 1.37 stack.
+
 ## What it deploys
 
 ```
@@ -178,21 +182,33 @@ Keep both secrets out of `extra_secrets`.
    an operator while ingesting a test file. API and worker sessions should
    use `geolens_app`. Check the original features and raster tile too.
 
-Before rotating the runtime password or restoring to the same endpoint,
-repeat step 1. Keep or recreate `worker_hold_override.tf` before planning.
-Without it, Terraform restores the configured worker count during the apply.
+Before rotating the runtime password or restoring a separate-login backup
+to the same endpoint, repeat the shutdown and backup precautions in step 1.
+Keep or recreate `worker_hold_override.tf` before planning. Without it,
+Terraform restores the configured worker count during the apply.
 
-For rotation, run
-`terraform plan -replace='random_password.runtime[0]' -out=rotate.tfplan`.
-The new secret version reruns reconciliation and replaces the service task
-definitions. For a logical restore to the same endpoint, use
-`-replace=terraform_data.migrate` instead to repair grants and ownership.
+- For password rotation, run
+  `terraform plan -replace='random_password.runtime[0]' -out=rotate.tfplan`.
+  The new secret version reruns reconciliation and replaces the service
+  task definitions.
+- For a logical restore to the same endpoint, match `geolens_version`,
+  `titiler_version` and `separate_runtime_role` to the backup before
+  planning. Restore the [dump, roles and grants](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#back-up-an-external-database)
+  and matching S3 objects before running
+  `terraform plan -replace=terraform_data.migrate -out=restore.tfplan`
+  to rerun bootstrap and migrations on apply.
 
 Reject any plan that replaces RDS or either service, changes the app scaling
 target or starts tasks in either service. Apply the reviewed plan. Keep both
 services at zero until you verify that `bootstrap` and `migrate` both exited
-zero. Only then follow step 3 to remove the hold, restore the saved counts
-and check the logins.
+zero. For password rotation only, resume at step 3.
+
+After a restore, follow [restore step 6](#backups-and-restore). Check the
+endpoint, logins and [caches](../../clouds/README.md#cache-checks-after-a-restore)
+before starting the app with access restricted to the operator. Keep
+`worker_hold_override.tf` in place and the worker count at zero until
+you [review retention and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore)
+and confirm they can run safely.
 
 To roll back the login change, keep writers stopped. Restore the verified
 pre-switch backup and matching objects using the [cutover](#backups-and-restore)
@@ -253,10 +269,20 @@ stay the same. Drain its queue first.
 
 ## Upgrading GeoLens
 
-Bump `geolens_version` and apply. A stack that leaves it at the recipe default
-moves to the newest validated release on its next apply, so pin it in
-`terraform.tfvars`, and take a 1.26 stack through 1.27.1 before any later
-release (see the 1.29.0 note below). The migrate task definition changes, so the
+Upgrading to 1.38 (unreleased) is blocked. Do not override
+`geolens_version`. `worker_desired_count` must be at least one and the
+migrate task runs before ECS replaces the worker service. The circuit
+breaker can restore the old task definition.
+Wait until the recipe can verify that every old worker has stopped and
+passes the [upgrade checks](../../clouds/README.md#before-a-138-upgrade)
+on a real account.
+
+For supported releases through 1.37, read the target version's notes.
+Take a 1.26 stack through 1.27.1 before any later release (see the
+1.29.0 note below). Pin `geolens_version` in `terraform.tfvars` before
+applying, or the next apply picks up the recipe default.
+
+The migrate task definition changes, so the
 migration runs again against the new image, and only then do the services roll.
 The circuit breaker rolls a failed deployment back to the previous task
 definition.
@@ -648,12 +674,19 @@ the two limits cannot drift apart.
 
 ### Connections during a deploy
 
-The recipe runs two api processes per app task. At the
-[default pool sizes](../../clouds/README.md#database-connections), each
-can open 27 database connections and each worker task can open 18.
-One app and one worker can reach 72. Two app tasks and one worker can
-reach 126. If both services overlap their replacements, even the initial
-one-of-each configuration can reach 144.
+The recipe runs two api processes per app task. With the
+[1.37 defaults](../../clouds/README.md#database-connections), pools,
+queues and probes account for up to 27 connections per api process
+and 18 per worker. One app task and one worker can reach 72. Two app
+tasks and one worker can reach 126. Overlapping both services doubles
+the initial 72 to 144, before direct clients and operations.
+
+For 1.38 (unreleased), [budget for direct clients and the export listener](../../clouds/README.md#planning-for-138-unreleased).
+With one import and both listeners, one app and one worker need
+`2 × 25 + 20 = 70` slots, or 72 with operations. Two fully active 1.38
+copies of both services would need 142 with operations, before other
+clients. This is a planning estimate. Avoid that overlap or increase
+capacity before testing the new images.
 
 Use `SHOW max_connections` on the target instance. Reserve capacity for
 migrations and administration, and size for the maximum task counts during
@@ -728,11 +761,16 @@ restored database.
 
 1. Record the source's image tags and `separate_runtime_role` setting
    alongside the recovery point. Record both services' desired counts and
-   suspend any scaling policies.
-   After draining jobs, set the app and worker counts to zero. Wait for
-   both services to stabilize and confirm that no tasks or other writers
-   remain. Record the recovery time in UTC. In a real incident, choose a
-   point before the loss and account for every later write.
+   suspend any scaling policies. Block incoming writes and stop tile seeders.
+   After draining jobs, record the app and worker task ARNs, including
+   standalone tasks and any already stopping. Set both service counts to
+   zero and stop standalone tasks. Wait for both services to stabilize.
+   Check `DescribeTasks` for `lastStatus=STOPPED` on every recorded ARN.
+   A lookup failure or missing task blocks the cutover. List tasks again
+   to catch replacements and repeat the checks for any you find. Confirm
+   that no other writers remain before recording the recovery time in UTC.
+   In a real incident, choose a point before the loss and account for
+   every later write.
 
    Before changing the binding, save the source inventory in the private
    `$scratch` directory from the [validation procedure](../README.md#validating-a-recipe-change).
@@ -838,19 +876,26 @@ restored database.
    Both services must stay at zero until you resume them. Stop if the plan
    replaces a service or changes the app scaling target.
    The new endpoint must update each generated secret version, replace
-   the three task definitions and rerun the migration before the
-   services roll. Apply only the reviewed plan with
+   the three task definitions and rerun the migration. Check the image
+   tags and, with separate logins, the bootstrap container's RDS host
+   and backup image tag. Apply only the reviewed plan with
    `terraform apply cutover.tfplan`. Confirm the migration exited zero.
    Move `recovery_import.tf` outside the recipe once the import succeeds.
    Keep `recovery_override.tf` in place.
-6. Check the migration log. With separate logins, confirm that `bootstrap`
-   ran against the selected RDS instance and exited zero, and that the app
-   and worker DSNs use `geolens_app`. Match `terraform output -raw database_endpoint`
-   to the selected RDS address. Verify the same host in each secret version
-   pinned by the app, worker and migrate task definitions without printing
-   the DSN.
-   Move `worker_hold_override.tf` outside the recipe. Restore both saved
-   counts in ECS and resume the scaling policies. Wait for both
+6. Check the migration log. Confirm both services still have zero desired,
+   running and pending tasks. Repeat the task checks in step 1 for any new
+   app or worker task and account for any writes it made. Match
+   `terraform output -raw database_endpoint` to the selected RDS address.
+   Check the host and login in each pinned secret version without printing
+   the DSNs. The migrate task uses `geolens`. With separate logins, verify
+   that `bootstrap` exited zero on this instance and that the app and
+   worker use `geolens_app`. Otherwise both use `geolens`.
+   Complete the [cache checks](../../clouds/README.md#cache-checks-after-a-restore).
+   Restrict access to the operator and restore only the app's saved count
+   in ECS. Once the app is healthy, [review restored retention rules and
+   queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
+   Then move `worker_hold_override.tf` outside the recipe, restore the
+   worker count and resume the scaling policies. Wait for both
    services to stabilize, then check
    the task revisions and the original features and tile. Finish the
    [cutover checks](../README.md#rehearsing-a-database-cutover) before

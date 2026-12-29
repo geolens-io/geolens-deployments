@@ -7,6 +7,14 @@ with the containers on Container Apps.
 automates this deployment. The [Container Apps rehearsal](../terraform/azure-container-apps/README.md#validated)
 covered the default shared login and an in-place switch to separate logins.
 
+Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
+before migration. Check every Container Apps worker revision for running
+replicas, including revisions without ingress. Routing traffic away from
+an old revision does not stop background jobs. The
+[Terraform recipe](../terraform/azure-container-apps/README.md#upgrading-geolens)
+cannot stop all workers before the migration job. Keep 1.37 pinned until
+the procedure has been validated.
+
 Many subscriptions cannot create a Flexible Server in the busiest regions
 (eastus, eastus2 and westus2 among them), and Container Apps turns new
 environments away in regions short of capacity. Check with
@@ -16,15 +24,16 @@ provision anything.
 ## Database: PostgreSQL Flexible Server
 
 A point-in-time restore creates a new endpoint and can leave
-`azure.extensions` empty. Keep writes paused, check the four extensions
-listed below on the restored server and restore any missing entries.
-Recover the matching blobs and update the database URL for the migration
-job, api and worker. To roll back a release, restore the pre-upgrade data and pin
-the previous GeoLens and TiTiler images before running the migration
-job. The newer job would upgrade the restored database again. Verify
-the schema and restart both apps on the selected images. For
-Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
-to keep later applies on the new endpoint.
+`azure.extensions` empty. For Terraform, follow the
+[Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore).
+For a manual restore, stop both apps, tile seeders and other writers.
+Recover the matching blobs and restore any missing entries for the four
+extensions below. Use the GeoLens and TiTiler images and login settings
+recorded with the backup. Point the migration job, api and worker at the
+new server. With [separate logins](#separate-database-logins), update the
+init container's host too and reconcile roles before migration. Run the
+migration job, then [check caches, retention and queued jobs](README.md#before-starting-workers-after-a-restore)
+before resuming service.
 
 Use PostgreSQL 17 for the separate-login procedure below, as the Terraform
 recipe does. On an existing PostgreSQL 15 server, plan an upgrade before
@@ -65,10 +74,9 @@ az postgres flexible-server parameter set \
 The portal offers the same list under Settings, Parameters. Setting the
 parameter starts a deployment; wait for it to finish before connecting.
 
-For a shared database login, connect with `psql` and run the bootstrap SQL
-from the
-[cloud deployment guide](https://docs.getgeolens.com/guides/quickstart/cloud-deployment/),
-which creates the extensions, the `catalog` and `data` schemas, and the
+For a fresh database with the default shared login, connect with `psql`
+and run the SQL in [`BOOTSTRAP`](../terraform/azure-container-apps/migrate.py).
+It creates the extensions, the `catalog` and `data` schemas, and the
 `geolens_reader` role.
 
 With either login setup, the Flexible Server administrator runs Alembic as
@@ -123,8 +131,8 @@ administrator password and URL in the job. In the api and worker set
 `GEOLENS_API_RUN_MIGRATIONS=false`, `POSTGRES_USER=geolens_app` and
 `GEOLENS_RUNTIME_DB_ROLE=geolens_app`. Give each the runtime password as
 `POSTGRES_PASSWORD` and use the same credential in `DATABASE_URL_OVERRIDE`.
-After a restore, point the init container and both login URLs at the new
-server. Repeat reconciliation and migration before starting either app.
+For a [restore](#database-postgresql-flexible-server), verify the init
+container's host and both login URLs before running the job.
 Verify both apps connect as `geolens_app` before resuming writes.
 
 ## Storage: Blob Storage
@@ -227,10 +235,31 @@ the grace period, replica size limits and zone redundancy.
 so an upload through the api that takes longer fails; see
 [Uploads and the ingress timeout](../terraform/azure-container-apps/README.md#uploads-and-the-ingress-timeout).
 
-**Database connections.** B1ms allows only 35 usable connections; the formula
-is in [Database connections](README.md#database-connections) and the numbers in
-the [recipe README](../terraform/azure-container-apps/README.md#database-connections).
-On B1ms run one api process and leave `UVICORN_MAX_REQUESTS` unset.
+**Database connections.** B1ms has 35 usable slots. With the
+[1.38 image defaults](README.md#planning-for-138-unreleased) (unreleased),
+one API process and one ingest worker running one import can use
+`25 + 20 = 45` slots before operations. For comparison, the
+[recipe's B1ms settings](../terraform/azure-container-apps/README.md#database-connections)
+for 1.37 use one replica of each app.
+
+- The API uses `UVICORN_WORKERS=1`, `DB_POOL_SIZE=2`, `DB_MAX_OVERFLOW=0`,
+  `TILE_POOL_MIN_SIZE=1` and `TILE_POOL_MAX_SIZE=1`.
+- The worker uses `WORKER_CONCURRENCY=1`, `DB_POOL_SIZE=1` and `DB_MAX_OVERFLOW=0`.
+
+For sizing only, those settings give 11 API slots and 8 worker slots for 1.38.
+Reserve two more for operations and count other clients and surge replicas.
+Two fully active revisions of both apps need `2 × 19 + 2 = 40` slots
+before other clients. Avoid that overlap on B1ms.
+
+The one-connection worker pool with no overflow is too small for 1.38
+workspace exports. Even at `WORKER_CONCURRENCY=1`, a table export can hold
+at least three ORM connections at once for the snapshot, table reader
+and schema checker. Before testing exports, increase the worker pool,
+leave room for overlapping jobs and recalculate the connection budget.
+Setting `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` in the recipe's `extra_env`
+changes both the API and worker pools. Choose a larger tier if needed.
+
+Leave `UVICORN_MAX_REQUESTS` unset on B1ms.
 GeoLens 1.35 and 1.37 ignore it with a single process. Older images could
 stop that process. Choose a larger database tier before increasing
 concurrency. Azure's built-in PgBouncer needs separate validation. See

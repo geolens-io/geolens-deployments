@@ -47,6 +47,13 @@ Flexible Server administrator temporarily grants the provisioner `CREATE` in
 even if Alembic fails. Terraform starts the job through the Azure CLI and
 waits for it before the apps roll.
 
+To verify the hand-back, check `pg_auth_members` for the temporary
+membership and confirm the provisioner no longer has `CREATE` in
+`catalog`. The [Flexible Server administrator](https://learn.microsoft.com/en-us/azure/postgresql/security/security-access-control#improved-control-for-azure_pg_admin)
+can still manage roles through `azure_pg_admin`. On PostgreSQL 17,
+`pg_has_role` can therefore return true for the administrator even after
+the job revokes its grant.
+
 Container Apps terminates TLS on its own hostname and redirects plain HTTP, so
 the deployment is HTTPS from the first apply. The database has no public
 endpoint, and the storage account refuses anything but the Container Apps
@@ -108,7 +115,7 @@ For a new single-tenant stack, set `separate_runtime_role = true` in
 `terraform.tfvars` before the first apply. Use a stable GeoLens image tag
 of `1.37.0` or later without a `v` prefix or leading zeros. The default is
 `false` so an upgrade cannot change table ownership while the apps are writing.
-The [Azure validation runs](#validated) cover the shared login only.
+The [Azure rehearsal](#validated) covered switching an existing stack.
 
 The migrate job keeps the Flexible Server administrator login, `geolens`.
 Its init container runs the [GeoLens role reconciler](https://github.com/geolens-io/geolens/blob/v1.37.0/scripts/lib/configure-runtime-db-role.sh)
@@ -121,8 +128,10 @@ For an existing stack, schedule a maintenance window. Upgrade to a supported
 release first, keeping the shared login for that apply.
 
 1. Follow the [cutover precautions](#backups-and-restore) to restrict access,
-   drain work, stop both apps and take a verified backup with matching blobs.
-   Keep other writers stopped. If any other client relies on `PUBLIC CONNECT`,
+   drain requests and jobs, then stop both apps and any other writers. While
+   writes are paused, record a database restore point and take matching blob
+   snapshots. Verify you can restore both before enabling separate logins.
+   If any other client relies on `PUBLIC CONNECT`,
    grant its login explicit `CONNECT` on `geolens` before proceeding.
 2. Leave the image versions pinned. Enable `separate_runtime_role`, review
    the plan and apply. Check that the init container and migration both
@@ -411,10 +420,11 @@ The recipe no longer sets `MALLOC_ARENA_MAX` on TiTiler. Check any custom
 container definitions for a leftover cap of 2.
 
 Pause new work and [drain requests and jobs](../../clouds/README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and workers launched by older
-recipes can miss the stop signal. If you supply the worker command through
-`sh -c`, use `exec uv run --no-dev python -m app.worker` so the shell
-hands the signal to the worker.
+before replacing 1.37.0 containers. The api can miss the stop signal even
+with the updated worker command. Older recipes launch the worker through
+a shell that may not forward the signal. If you supply the worker command
+through `sh -c`, use `exec uv run --no-dev python -m app.worker` so the
+worker receives it.
 
 `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
 
@@ -737,15 +747,16 @@ this as the sole IP restriction.
 
 5. Confirm all three bindings in state point to the selected server.
    Stop if the plan would create, replace or delete the server, database,
-   network, storage or cache. Check the extension allowlist, login and
-   any password update. The restore can turn off storage auto-growth,
-   which the recipe re-enables. The new endpoint changes the secret and
+   network, storage or cache. Check the login and any password update.
+   A restore can turn off storage auto-growth and clear `azure.extensions`.
+   Confirm the plan keeps or restores auto-growth and all four entries
+   (`POSTGIS,VECTOR,PG_TRGM,UNACCENT`). The new endpoint changes the secret and
    `SECRETS_REVISION` on the migrate job and both apps. Review the plan
    for these changes and a new migration run. Before applying, check
    the planned image tags for the migrate job, frontend, api, worker
    and TiTiler against the selected versions. With separate logins, also
-   check the backup image tag and the init container's database host. Apply the reviewed plan
-   with `terraform apply cutover.tfplan`.
+   check the backup image tag and the init container's database host.
+   Apply the reviewed plan with `terraform apply cutover.tfplan`.
 6. Confirm that `terraform output -raw database_fqdn` names the restored
    server. Confirm that the migrate job ran successfully with the expected
    image tag and that the migration revision matches the selected release.
@@ -848,9 +859,47 @@ virtual network in the region.
 
 ## Validated
 
-The Azure runs below used the shared database login and the previous worker
-command. The separate login and worker signal handling have only been
-tested locally with GeoLens 1.37.0 and PostgreSQL 17.
+### Separate database login
+
+On 2026-12-28 in centralus, a disposable Container Apps deployment used
+GeoLens 1.37.0, TiTiler 2.5.1 and private Flexible Server PostgreSQL 17.12
+with the cache off. Importing an AWS GeoJSON export into the empty catalog
+preserved both point locations and names under a new dataset ID. The
+operator's address received HTTP 200 from `/api/health` and a request
+from AWS received 403, both before and after the login switch.
+
+With both apps stopped, the trial verified a point-in-time restore and
+13 blob snapshots before enabling `separate_runtime_role` in place.
+The init container reconciled the role and Alembic ran as `geolens`.
+Both apps needed an explicit start. The first failed health sample and
+the next 200 were 18 minutes 10 seconds apart, including the restore
+and five timeouts during activation. Eight database sessions from two
+clients used `geolens_app`. The job returned both temporary grants.
+The original features, raster tile and imported layer remained readable.
+Fresh ingestion passed and a follow-up plan proposed no changes.
+
+The next rehearsal restored 23 blobs and a second point-in-time copy
+of the server. With both apps stopped, the trial rotated only the
+runtime password and switched to the copy. The restore left
+`azure.extensions` empty and turned off storage auto-growth. Terraform
+restored both settings. After checking fresh uploads, the trial removed
+those two datasets, verified all 23 blob checksums and confirmed the
+staging share held no files before returning to the source.
+
+Both switches kept the same image versions and separate logins. On
+each server, nine sessions from two clients used `geolens_app`. The
+access checks, old and new layers and cross-cloud export all passed.
+Both follow-up plans were empty. Health interruptions lasted 32 minutes
+20 seconds for the restore and rotation and 13 minutes for the return,
+including the rehearsal checks. The worker logged stop requests.
+Container Apps reported no exit code.
+
+The trial retired both detached copies. A single destroy removed all
+25 managed resources, including the original server. Terraform state
+was empty. The sweep found neither resource group and no active or
+soft-deleted Log Analytics workspace.
+
+### Earlier shared-login runs
 
 Applied to a real subscription on 2026-09-23 in westus3 with GeoLens 1.20.0,
 first with the cache on and then with it off, and destroyed. Each time

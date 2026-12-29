@@ -4,9 +4,8 @@ PostgreSQL Flexible Server, Blob Storage, and optionally Azure Managed Redis,
 with the containers on Container Apps.
 
 [`terraform/azure-container-apps`](../terraform/azure-container-apps/)
-automates this deployment. The [recorded Azure runs](../terraform/azure-container-apps/README.md#validated)
-used the shared database login. Separate logins still need validation on
-an Azure subscription.
+automates this deployment. The [Container Apps rehearsal](../terraform/azure-container-apps/README.md#validated)
+covered the default shared login and an in-place switch to separate logins.
 
 Many subscriptions cannot create a Flexible Server in the busiest regions
 (eastus, eastus2 and westus2 among them), and Container Apps turns new
@@ -16,9 +15,11 @@ provision anything.
 
 ## Database: PostgreSQL Flexible Server
 
-A point-in-time restore creates a new endpoint. Stop writes, recover the
-matching blobs and update the database URL for the migration job, api and
-worker. To roll back a release, restore the pre-upgrade data and pin
+A point-in-time restore creates a new endpoint and can leave
+`azure.extensions` empty. Keep writes paused, check the four extensions
+listed below on the restored server and restore any missing entries.
+Recover the matching blobs and update the database URL for the migration
+job, api and worker. To roll back a release, restore the pre-upgrade data and pin
 the previous GeoLens and TiTiler images before running the migration
 job. The newer job would upgrade the restored database again. Verify
 the schema and restart both apps on the selected images. For
@@ -81,6 +82,10 @@ migration 0019 checks for (`NOLOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOINHERIT
 NOREPLICATION NOBYPASSRLS`). The recipe's [migrate.py](../terraform/azure-container-apps/migrate.py)
 uses PostgreSQL 16 or later for the membership options.
 
+Check that the job returned both grants in the
+[database catalog](../terraform/azure-container-apps/README.md).
+The server administrator retains Azure's built-in role management rights.
+
 Flexible Server enforces TLS, so set `DATABASE_SSL_MODE=require`. Networking
 is chosen at creation and cannot be changed afterwards: either public access
 with a firewall rule covering the Container Apps environment's outbound
@@ -94,8 +99,10 @@ supports `separate_runtime_role = true`. Use a stable image tag such as
 `1.37.0`, without a `v` prefix or leading zeros. The first apply of this
 recipe update reruns the migrate job even if you keep the shared login.
 
-On an existing stack, stop both apps
-and back up the database and blobs before switching. Reconciliation changes
+On an existing stack, restrict access, drain requests and jobs, then stop
+both apps and any other writers. While writes are paused, record a database
+restore point and take matching blob snapshots. Verify you can restore both
+before switching logins. Reconciliation changes
 ownership of existing tables in `data` and revokes `PUBLIC CONNECT`. Grant
 any additional login explicit database access first.
 
@@ -486,10 +493,11 @@ manual deployment, remove the old `MALLOC_ARENA_MAX=2` setting from
 TiTiler and check that an upload still produces a tile.
 
 Pause new work and [drain requests and jobs](README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and workers launched by older
-recipes can miss the stop signal. If you supply the worker command through
-`sh -c`, use `exec uv run --no-dev python -m app.worker` so the shell
-hands the signal to the worker.
+before replacing 1.37.0 containers. The api can miss the stop signal even
+with the updated worker command. Older recipes launch the worker through
+a shell that may not forward the signal. If you supply the worker command
+through `sh -c`, use `exec uv run --no-dev python -m app.worker` so the
+worker receives it.
 
 `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
 

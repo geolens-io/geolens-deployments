@@ -99,13 +99,23 @@ Plan a maintenance window if you cannot control which versions serve traffic.
    sign-in and open OGC, STAC and DCAT links from another network. Verify
    a new backup matches the upgraded database and storage.
 
+## Cache checks after a restore
+
+Keep the API, workers and tile seeders stopped. Verify the migration
+succeeded on the selected database and the schema and images match the
+backup. A restored catalog can reuse a cache key for a different edit.
+On 1.37, start with fresh processes. If you use Redis or Valkey, isolate
+the restored app from stale entries. Never flush a shared store.
+For 1.38 (unreleased), [rotate the cache namespace](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#rotate-the-cache-namespace-after-a-manual-restore)
+after migration and confirm the commit. Purge affected CDN URLs separately.
+
 ## Before starting workers after a restore
 
-Restoring a 1.37 backup undoes the retention pause from migration 0114.
-A queued retention job can delete expired rows as soon as a worker starts.
-Keep all workers stopped. Verify the images and schema match the backup,
-then start the app with access restricted to the operator. Run both
-queries on the restored database.
+Complete the [cache checks](#cache-checks-after-a-restore) first.
+Start only the app with access restricted to the operator. Restoring a
+1.37 backup undoes the retention pause from migration 0114. A queued job
+can delete expired rows as soon as a worker starts. Run both queries on
+the restored database.
 
 ```sql
 SELECT id, table_name, retention_column, retention_days

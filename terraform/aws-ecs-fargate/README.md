@@ -749,7 +749,7 @@ restored database.
 
 1. Record the source's image tags and `separate_runtime_role` setting
    alongside the recovery point. Record both services' desired counts and
-   suspend any scaling policies.
+   suspend any scaling policies. Block incoming writes and stop tile seeders.
    After draining jobs, set the app and worker counts to zero. Wait for
    both services to stabilize and confirm that no tasks or other writers
    remain. Record the recovery time in UTC. In a real incident, choose a
@@ -859,19 +859,23 @@ restored database.
    Both services must stay at zero until you resume them. Stop if the plan
    replaces a service or changes the app scaling target.
    The new endpoint must update each generated secret version, replace
-   the three task definitions and rerun the migration before the
-   services roll. Apply only the reviewed plan with
+   the three task definitions and rerun the migration. Check the image
+   tags and, with separate logins, the bootstrap container's RDS host
+   and backup image tag. Apply only the reviewed plan with
    `terraform apply cutover.tfplan`. Confirm the migration exited zero.
    Move `recovery_import.tf` outside the recipe once the import succeeds.
    Keep `recovery_override.tf` in place.
-6. Check the migration log. With separate logins, confirm that `bootstrap`
-   ran against the selected RDS instance and exited zero, and that the app
-   and worker DSNs use `geolens_app`. Match `terraform output -raw database_endpoint`
-   to the selected RDS address. Verify the same host in each secret version
-   pinned by the app, worker and migrate task definitions without printing
-   the DSN. Restrict access to the operator and restore only the app's
-   saved count in ECS. Once the app is healthy, [review restored retention
-   rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
+6. Check the migration log and confirm both services still have zero
+   running or pending tasks. Match
+   `terraform output -raw database_endpoint` to the selected RDS address.
+   Check the host and login in each pinned secret version without printing
+   the DSNs. The migrate task uses `geolens`. With separate logins, verify
+   that `bootstrap` exited zero on this instance and that the app and
+   worker use `geolens_app`. Otherwise both use `geolens`.
+   Complete the [cache checks](../../clouds/README.md#cache-checks-after-a-restore).
+   Restrict access to the operator and restore only the app's saved count
+   in ECS. Once the app is healthy, [review restored retention rules and
+   queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
    Then move `worker_hold_override.tf` outside the recipe, restore the
    worker count and resume the scaling policies. Wait for both
    services to stabilize, then check

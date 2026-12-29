@@ -24,16 +24,16 @@ provision anything.
 ## Database: PostgreSQL Flexible Server
 
 A point-in-time restore creates a new endpoint and can leave
-`azure.extensions` empty. Keep writes paused, check the four extensions
-listed below on the restored server and restore any missing entries.
-Recover the matching blobs and update the database URL for the migration
-job, api and worker. To roll back a release, restore the pre-upgrade data and pin
-the previous GeoLens and TiTiler images before running the migration
-job. The newer job would upgrade the restored database again. Verify
-the schema and start the frontend app with access restricted to the
-operator. Keep the worker app stopped until you [review restored retention rules and queued jobs](README.md#before-starting-workers-after-a-restore).
-For Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
-to keep later applies on the new endpoint.
+`azure.extensions` empty. For Terraform, follow the
+[Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore).
+For a manual restore, stop both apps, tile seeders and other writers.
+Recover the matching blobs and restore any missing entries for the four
+extensions below. Use the GeoLens and TiTiler images and login settings
+recorded with the backup. Point the migration job, api and worker at the
+new server. With [separate logins](#separate-database-logins), update the
+init container's host too and reconcile roles before migration. Run the
+migration job, then [check caches, retention and queued jobs](README.md#before-starting-workers-after-a-restore)
+before resuming service.
 
 Use PostgreSQL 17 for the separate-login procedure below, as the Terraform
 recipe does. On an existing PostgreSQL 15 server, plan an upgrade before
@@ -74,10 +74,9 @@ az postgres flexible-server parameter set \
 The portal offers the same list under Settings, Parameters. Setting the
 parameter starts a deployment; wait for it to finish before connecting.
 
-For a shared database login, connect with `psql` and run the bootstrap SQL
-from the
-[cloud deployment guide](https://docs.getgeolens.com/guides/quickstart/cloud-deployment/),
-which creates the extensions, the `catalog` and `data` schemas, and the
+For a fresh database with the default shared login, connect with `psql`
+and run the SQL in [`BOOTSTRAP`](../terraform/azure-container-apps/migrate.py).
+It creates the extensions, the `catalog` and `data` schemas, and the
 `geolens_reader` role.
 
 With either login setup, the Flexible Server administrator runs Alembic as
@@ -132,8 +131,8 @@ administrator password and URL in the job. In the api and worker set
 `GEOLENS_API_RUN_MIGRATIONS=false`, `POSTGRES_USER=geolens_app` and
 `GEOLENS_RUNTIME_DB_ROLE=geolens_app`. Give each the runtime password as
 `POSTGRES_PASSWORD` and use the same credential in `DATABASE_URL_OVERRIDE`.
-After a restore, point the init container and both login URLs at the new
-server. Repeat reconciliation and migration before starting either app.
+For a [restore](#database-postgresql-flexible-server), verify the init
+container's host and both login URLs before running the job.
 Verify both apps connect as `geolens_app` before resuming writes.
 
 ## Storage: Blob Storage

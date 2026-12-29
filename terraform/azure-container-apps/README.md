@@ -712,8 +712,8 @@ this as the sole IP restriction.
 
 1. Drain uploads and jobs so that the staging share holds no in-flight
    work. [Stop both Container Apps](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/stop?view=rest-resource-manager-containerapps-2025-01-01)
-   and wait until each reports `Stopped`. Pause any other writers. Take a
-   UTC recovery point and matching blob snapshots. For incident recovery
+   and wait until each reports `Stopped`. Pause tile seeders and other writers.
+   Take a UTC recovery point and matching blob snapshots. For incident recovery
    use backups from before the loss and account for later writes.
 2. Restore into the same resource group, delegated subnet and private
    DNS zone. Set `rg` to the group, `source` to the full server resource
@@ -775,7 +775,8 @@ this as the sole IP restriction.
 
 5. Confirm all three bindings in state point to the selected server.
    Stop if the plan would create, replace or delete the server, database,
-   network, storage or cache. Check the login and any password update.
+   network, storage or cache. Reject a plan that replaces or starts either
+   stopped app. Check the login and any password update.
    A restore can turn off storage auto-growth and clear `azure.extensions`.
    Confirm the plan keeps or restores auto-growth and all four entries
    (`POSTGIS,VECTOR,PG_TRGM,UNACCENT`). The new endpoint changes the secret and
@@ -785,23 +786,24 @@ this as the sole IP restriction.
    and TiTiler against the selected versions. With separate logins, also
    check the backup image tag and the init container's database host.
    Apply the reviewed plan with `terraform apply cutover.tfplan`.
-6. Confirm that `terraform output -raw database_fqdn` names the restored
+6. Confirm both apps still report `Stopped`. Verify that
+   `terraform output -raw database_fqdn` names the restored
    server. Confirm that the migrate job ran successfully with the expected
    image tag and that the migration revision matches the selected release.
    If a newer migration touched the rollback target, isolate that server
    and restore a fresh copy from the untouched pre-upgrade backup.
-   With separate logins, confirm that the role reconciler succeeded against
-   the selected server. Before starting either app, verify in Azure that
-   only the operator's address is allowed.
+   Check the host and login in the job and app secrets without printing
+   the URLs. The migration job uses `geolens`. With separate logins, verify
+   that the role reconciler succeeded on the selected server and both
+   apps use `geolens_app`. Otherwise both use `geolens`.
+   Complete the [cache checks](../../clouds/README.md#cache-checks-after-a-restore).
+   Verify in Azure that only the operator's address is allowed.
    [Start](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-01-01)
    the frontend app first. Once it is healthy, repeat both access checks
    and [review restored retention rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
    Only then start the worker app and wait for a healthy revision.
-   Verify the running image tags on both apps before testing
-   the data. In the running api and worker,
-   compare the hostname in `DATABASE_URL_OVERRIDE` with the server's FQDN
-   in Azure. Confirm that both use `geolens_app` with separate logins,
-   or `geolens` otherwise. Never print the full URL. A manual secret
+   Verify the running image tags and recheck the host and login in
+   `DATABASE_URL_OVERRIDE` on both apps before testing the data. A manual secret
    edit leaves Terraform and possibly running replicas on the old
    endpoint. Run the
    [cutover checks](../README.md#rehearsing-a-database-cutover)

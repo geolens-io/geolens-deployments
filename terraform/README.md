@@ -228,8 +228,9 @@ directory alone still targets the same remote state.
 
 Follow the [AWS](aws-ecs-fargate/README.md#backups-and-restore) or
 [Azure](azure-container-apps/README.md#backups-and-restore) steps.
-Once the apps stop, pin `geolens_version` and `titiler_version` in the
-recovery copy before planning the cutover. Check the planned images,
+Once the apps stop, set `geolens_version`, `titiler_version` and
+`separate_runtime_role` in the recovery copy to match the backup. Use
+`false` for a backup taken with the shared login. Check the planned images,
 including the migration image, against the selected backup. Rebinding
 triggers migrations on the next apply, so newer recipe defaults could
 upgrade the restored database again. If a newer migration touched
@@ -246,9 +247,10 @@ with the stack inputs on every subsequent run. An apply without it could
 revert the database name or plan a replacement. Keep `prevent_destroy`
 until you deliberately retire that database.
 
-Start the app with access limited to the operator. Keep workers stopped
-until you [review restored retention rules and queued jobs](../clouds/README.md#before-starting-workers-after-a-restore).
-Repeat the review if you switch back to the source.
+Before starting either service, verify the migration and runtime connections
+use the selected endpoint. With separate logins, confirm that the role
+reconciler succeeded there. Follow the [cache and startup checks](../clouds/README.md#before-starting-workers-after-a-restore)
+even if you switch back to the source.
 
 Before reopening writes, verify the running image tags and database
 migration revision against the selected release. Check the new endpoint,

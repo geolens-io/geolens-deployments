@@ -4,10 +4,8 @@ PostgreSQL Flexible Server, Blob Storage, and optionally Azure Managed Redis,
 with the containers on Container Apps.
 
 [`terraform/azure-container-apps`](../terraform/azure-container-apps/)
-automates everything on this page and was validated against a real
-subscription. Azure Blob Storage is a first-class storage backend in the
-application, so the manual path below is a supported deployment, not a
-workaround.
+automates this deployment. The [Container Apps rehearsal](../terraform/azure-container-apps/README.md#validated)
+covered the default shared login and an in-place switch to separate logins.
 
 Many subscriptions cannot create a Flexible Server in the busiest regions
 (eastus, eastus2 and westus2 among them), and Container Apps turns new
@@ -17,25 +15,30 @@ provision anything.
 
 ## Database: PostgreSQL Flexible Server
 
-A point-in-time restore creates a new endpoint. Stop writes, recover the
-matching blobs and update the database URL for the migration job, api and
-worker. To roll back a release, restore the pre-upgrade data and pin
+A point-in-time restore creates a new endpoint and can leave
+`azure.extensions` empty. Keep writes paused, check the four extensions
+listed below on the restored server and restore any missing entries.
+Recover the matching blobs and update the database URL for the migration
+job, api and worker. To roll back a release, restore the pre-upgrade data and pin
 the previous GeoLens and TiTiler images before running the migration
 job. The newer job would upgrade the restored database again. Verify
 the schema and restart both apps on the selected images. For
 Terraform-managed stacks, follow the [Flexible Server cutover procedure](../terraform/azure-container-apps/README.md#backups-and-restore)
 to keep later applies on the new endpoint.
 
-Create a Flexible Server on PostgreSQL 15 or newer, naming the database and the
-administrator login as you go. A server carries a `postgres` database and
-whatever administrator you asked for, so the `geolens` database in the DSN
-below has to be created explicitly, either here or with
-`az postgres flexible-server db create` afterwards.
+Use PostgreSQL 17 for the separate-login procedure below, as the Terraform
+recipe does. On an existing PostgreSQL 15 server, plan an upgrade before
+switching logins. The scripts use [role membership options](https://www.postgresql.org/docs/16/sql-grant.html)
+introduced in PostgreSQL 16.
+
+Create the `geolens` database with the server or run
+`az postgres flexible-server db create` afterwards. The default `postgres`
+database is separate from the database in the GeoLens DSN.
 
 ```bash
 az postgres flexible-server create \
   --resource-group <resource-group> --name <server> \
-  --version 15 --database-name geolens \
+  --version 17 --database-name geolens \
   --admin-user geolens --admin-password "$DB_PASSWORD"
 ```
 
@@ -62,25 +65,67 @@ az postgres flexible-server parameter set \
 The portal offers the same list under Settings, Parameters. Setting the
 parameter starts a deployment; wait for it to finish before connecting.
 
-With the four extensions allow-listed, connect with `psql` and run the
-bootstrap SQL from the
+For a shared database login, connect with `psql` and run the bootstrap SQL
+from the
 [cloud deployment guide](https://docs.getgeolens.com/guides/quickstart/cloud-deployment/),
 which creates the extensions, the `catalog` and `data` schemas, and the
 `geolens_reader` role.
 
-The administrator is not a superuser, and GeoLens 1.20.0's migrations hand
+With either login setup, the Flexible Server administrator runs Alembic as
+a non-superuser. GeoLens migrations hand
 the tenant boundary functions to the `geolens_tenant_provisioner` role, which
 PostgreSQL allows only when that role may `CREATE` in `catalog` and the caller
 may `SET ROLE` to it. Lend both before `alembic upgrade heads` and take them
-back afterwards, as steps 2b and 2g of the GeoLens RUNBOOK describe. On a fresh
+back even if the migration fails. On a fresh
 database the role does not exist yet, so create it first with the attributes
 migration 0019 checks for (`NOLOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOINHERIT
-NOREPLICATION NOBYPASSRLS`). The recipe's `migrate.py` does all three.
+NOREPLICATION NOBYPASSRLS`). The recipe's [migrate.py](../terraform/azure-container-apps/migrate.py)
+uses PostgreSQL 16 or later for the membership options.
+
+Check that the job returned both grants in the
+[database catalog](../terraform/azure-container-apps/README.md).
+The server administrator retains Azure's built-in role management rights.
 
 Flexible Server enforces TLS, so set `DATABASE_SSL_MODE=require`. Networking
 is chosen at creation and cannot be changed afterwards: either public access
 with a firewall rule covering the Container Apps environment's outbound
 addresses, or private access on the same virtual network.
+
+### Separate database logins
+
+For a single-tenant deployment on PostgreSQL 17 with GeoLens 1.37.0 or
+later, the [Terraform recipe](../terraform/azure-container-apps/README.md#separate-database-logins)
+supports `separate_runtime_role = true`. Use a stable image tag such as
+`1.37.0`, without a `v` prefix or leading zeros. The first apply of this
+recipe update reruns the migrate job even if you keep the shared login.
+
+On an existing stack, restrict access, drain requests and jobs, then stop
+both apps and any other writers. While writes are paused, record a database
+restore point and take matching blob snapshots. Verify you can restore both
+before switching logins. Reconciliation changes
+ownership of existing tables in `data` and revokes `PUBLIC CONNECT`. Grant
+any additional login explicit database access first.
+
+For a manual install, run the recipe's [runtime-role.sh](../terraform/azure-container-apps/runtime-role.sh)
+with Bash in the migration job's init container. Use the `geolens-backup`
+image matching the api release and override its backup entrypoint. Set
+`POSTGRES_HOST` to the server FQDN, `POSTGRES_PORT=5432`, `PGSSLMODE=require`
+and `POSTGRES_DB=geolens`. Set `POSTGRES_USER` and `GEOLENS_MIGRATION_DB_ROLE`
+to `geolens`, and `GEOLENS_RUNTIME_DB_ROLE` to `geolens_app`. Supply the
+administrator password as `PGPASSWORD` and a distinct, randomly generated
+password of at least 32 URL-safe characters as `GEOLENS_RUNTIME_DB_PASSWORD`.
+Use secret references for both. The script prepares the four extensions
+and schemas, then runs the image's role reconciler. On existing databases
+it temporarily borrows provisioner membership to repair function grants.
+
+Run Alembic as `geolens` with the temporary grants above. Keep the
+administrator password and URL in the job. In the api and worker set
+`GEOLENS_API_RUN_MIGRATIONS=false`, `POSTGRES_USER=geolens_app` and
+`GEOLENS_RUNTIME_DB_ROLE=geolens_app`. Give each the runtime password as
+`POSTGRES_PASSWORD` and use the same credential in `DATABASE_URL_OVERRIDE`.
+After a restore, point the init container and both login URLs at the new
+server. Repeat reconciliation and migration before starting either app.
+Verify both apps connect as `geolens_app` before resuming writes.
 
 ## Storage: Blob Storage
 
@@ -448,7 +493,11 @@ manual deployment, remove the old `MALLOC_ARENA_MAX=2` setting from
 TiTiler and check that an upload still produces a tile.
 
 Pause new work and [drain requests and jobs](README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and worker can miss the stop signal.
+before replacing 1.37.0 containers. The api can miss the stop signal even
+with the updated worker command. Older recipes launch the worker through
+a shell that may not forward the signal. If you supply the worker command
+through `sh -c`, use `exec uv run --no-dev python -m app.worker` so the
+worker receives it.
 
 `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
 
@@ -470,6 +519,7 @@ Everything else stays as the
 has it.
 
 ```bash
+# With separate logins this URL belongs only to the migration job.
 DATABASE_URL_OVERRIDE=postgresql://geolens:<password>@<server>.postgres.database.azure.com:5432/geolens
 DATABASE_SSL_MODE=require
 

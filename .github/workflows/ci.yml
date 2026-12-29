@@ -1213,6 +1213,7 @@ jobs:
       - name: Guard - the runtime login plan tests are present
         run: |
           test -s terraform/aws-ecs-fargate/plan-tests/runtime-role.tftest.hcl
+          test -s terraform/azure-container-apps/plan-tests/runtime-role.tftest.hcl
 
       # Every recipe in this one job: main requires the check by its name.
       - name: terraform validate

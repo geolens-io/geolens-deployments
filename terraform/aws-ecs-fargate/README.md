@@ -178,12 +178,21 @@ Keep both secrets out of `extra_secrets`.
    an operator while ingesting a test file. API and worker sessions should
    use `geolens_app`. Check the original features and raster tile too.
 
-Use the same maintenance window to rotate the runtime password with
+Before rotating the runtime password or restoring to the same endpoint,
+repeat step 1. Keep or recreate `worker_hold_override.tf` before planning.
+Without it, Terraform restores the configured worker count during the apply.
+
+For rotation, run
 `terraform plan -replace='random_password.runtime[0]' -out=rotate.tfplan`.
-Review and apply that plan. A new secret version reruns reconciliation and
-replaces the service task definitions. For a logical restore to the same
-endpoint, force `-replace=terraform_data.migrate` instead so grants and
-ownership are repaired before writers return.
+The new secret version reruns reconciliation and replaces the service task
+definitions. For a logical restore to the same endpoint, use
+`-replace=terraform_data.migrate` instead to repair grants and ownership.
+
+Reject any plan that replaces RDS or either service, changes the app scaling
+target or starts tasks in either service. Apply the reviewed plan. Keep both
+services at zero until you verify that `bootstrap` and `migrate` both exited
+zero. Only then follow step 3 to remove the hold, restore the saved counts
+and check the logins.
 
 To roll back the login change, keep writers stopped. Restore the verified
 pre-switch backup and matching objects using the [cutover](#backups-and-restore)

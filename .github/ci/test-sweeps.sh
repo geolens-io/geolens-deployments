@@ -11,8 +11,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # A reply file is <service>__<operation>, or <service>__<operation>__<token>
-# when it applies only to calls whose arguments contain <token>. A .fail
-# suffix makes the call fail the way the CLI does.
+# when it applies only to calls whose arguments contain <token>. Encode /
+# as %2F in filenames. A .fail suffix makes the call fail the way the CLI does.
 mkdir "$work/bin"
 cat > "$work/bin/stub" <<'EOF'
 #!/usr/bin/env bash
@@ -22,6 +22,7 @@ for file in "$REPLIES/$key"__*; do
   [ -e "$file" ] || continue
   token=${file##*__}
   token=${token%.fail}
+  token=${token//%2F//}
   [[ $args == *"$token"* ]] || continue
   [[ $file != *.fail ]] || { echo "stub: $key failed" >&2; exit 255; }
   cat "$file"
@@ -71,6 +72,9 @@ jq -er -f "$here/aws-inventory.jq" > "$work/inventory" <<'EOF'
   {"mode":"managed","type":"aws_lb_target_group","values":{"name":"glv120261018090000123400000001"}},
   {"mode":"managed","type":"aws_db_instance","values":{"resource_id":"db-REAL","password":"must-not-be-exported"}},
   {"mode":"managed","type":"aws_s3_bucket","values":{"bucket":"glv1-2026101809000012340000000a"}},
+  {"mode":"managed","type":"aws_secretsmanager_secret","values":{"name":"glv1/app-00aa"}},
+  {"mode":"managed","type":"aws_secretsmanager_secret","values":{"name":"glv1/runtime-00bb"}},
+  {"mode":"managed","type":"aws_secretsmanager_secret","values":{"name":"glv1/runtime-00cc"}},
   {"mode":"data","type":"aws_vpc","values":{"id":"vpc-other"}},
   {"mode":"managed","type":"random_password","values":{"result":"must-not-be-exported"}}
 ]}}}
@@ -90,6 +94,19 @@ run aws-left 1 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
   has aws-left 'LEFT  S3 bucket: glv1-2026101809000012340000000a' &&
   lacks aws-left 'No confirmed leftovers' &&
   pass "AWS: exact leftovers are LEFT and exit 1"
+
+reply aws-secrets sts__get-caller-identity '111111111111\n'
+# The trailing space keeps the narrower glv1/app- filter from matching.
+reply aws-secrets 'secretsmanager__list-secrets__Key=name,Values=glv1%2F ' 'glv1/app-00aa\tNone\nglv1/runtime-00bb\tNone\nglv1/runtime-00cc\t2026-10-18\nglv1/runtime-00dd\tNone\nglv1/runtime-copy\tNone\nglv10/runtime-00ff\tNone\n'
+run aws-secrets 1 sweep-aws.sh glv1 us-east-1 "$work/inventory" &&
+  has aws-secrets 'LEFT  secret: glv1/app-00aa' &&
+  has aws-secrets 'LEFT  secret: glv1/runtime-00bb' &&
+  has aws-secrets 'NOTE  secret: glv1/runtime-00cc is pending deletion' &&
+  has aws-secrets 'NOTE  secret: glv1/runtime-00dd' &&
+  lacks aws-secrets 'LEFT  secret: glv1/runtime-00cc' &&
+  lacks aws-secrets 'LEFT  secret: glv1/runtime-00dd' &&
+  lacks aws-secrets 'runtime-copy' && lacks aws-secrets 'glv10/' &&
+  pass "AWS: only active, inventoried app and runtime secrets count as leftovers"
 
 reply aws-recovered sts__get-caller-identity '111111111111\n'
 reply aws-recovered rds__describe-db-instances 'restored-postgres\tdb-REAL\nother-postgres\tdb-OTHER\n'

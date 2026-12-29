@@ -1209,6 +1209,11 @@ jobs:
       - name: terraform fmt
         run: terraform fmt -check -recursive terraform
 
+      # Terraform reports success with zero tests if the directory is missing.
+      - name: Guard - the runtime login plan tests are present
+        run: |
+          test -s terraform/aws-ecs-fargate/plan-tests/runtime-role.tftest.hcl
+
       # Every recipe in this one job: main requires the check by its name.
       - name: terraform validate
         run: |
@@ -1216,6 +1221,7 @@ jobs:
             echo "::group::$dir"
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
+            terraform -chdir="$dir" test -test-directory=plan-tests
             echo "::endgroup::"
           done
           bash terraform/aws-ecs-fargate/test-production-profile.sh

@@ -6,6 +6,10 @@ region        = "us-east-1"
 geolens_version = "1.37.0"
 titiler_version = "2.5.1"
 
+# The production profile keeps the shared login unless you opt in.
+# For an existing stack, follow "Switching an existing stack" in the README.
+# separate_runtime_role = true
+
 # The ACM certificate must be ISSUED in this region and cover this hostname.
 public_app_url      = "https://maps.example.org"
 acm_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111"

@@ -34,6 +34,41 @@ assert_profile_rejected() {
 
 assert_profile_valid
 
+assert_profile_valid 'a previous release with the original login' -var=geolens_version=1.36.0
+assert_profile_valid 'separate runtime login on the pinned release' -var=separate_runtime_role=true
+for version in 1.36.9 1.37.0-rc1 latest; do
+  assert_profile_rejected "unsupported backup image $version" \
+    'separate_runtime_role requires a stable GeoLens release' \
+    -var=separate_runtime_role=true "-var=geolens_version=$version"
+done
+assert_profile_rejected 'runtime login requires single tenancy' \
+  'separate_runtime_role requires single_tenant' -var=separate_runtime_role=true \
+  '-var=extra_env={GEOLENS_TENANCY_MODE="multi_tenant"}'
+for key in GEOLENS_MIGRATION_DB_ROLE GEOLENS_RUNTIME_DB_ROLE geolens_runtime_db_role \
+  POSTGRES_USER POSTGRES_PASSWORD GEOLENS_RUNTIME_DB_PASSWORD MIGRATION_DATABASE_URL_OVERRIDE \
+  TILE_DATABASE_URL_OVERRIDE Tile_Database_Url_Override PGPASSWORD PgPassword \
+  GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING GeoLens_Runtime_Db_Role_Adopt_Existing; do
+  assert_profile_rejected "extra_env cannot supply $key" \
+    'extra_env cannot set any of' -var=separate_runtime_role=true "-var=extra_env={$key=\"other\"}"
+  assert_profile_rejected "extra_secrets cannot supply $key" \
+    'extra_secrets cannot redefine any of' -var=separate_runtime_role=true \
+    "-var=extra_secrets={$key=\"arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/key-AbCdEf\"}"
+done
+assert_profile_rejected 'tenancy must be known when planning' \
+  'separate_runtime_role requires single_tenant' -var=separate_runtime_role=true \
+  '-var=extra_secrets={GEOLENS_TENANCY_MODE="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/key-AbCdEf"}'
+assert_profile_rejected 'extra secrets cannot grant access to a master DSN' \
+  'extra_secrets cannot reference the migration secret' -var=separate_runtime_role=true \
+  '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-2026101809000012340000000a-AbCdEf:DATABASE_URL_OVERRIDE::"}'
+
+assert_profile_valid 'a null runtime flag keeps the original login' -var=geolens_version=1.36.0 \
+  -var-file=<(printf 'separate_runtime_role = null\n')
+assert_profile_valid 'unrelated app credentials remain usable' -var=separate_runtime_role=true \
+  '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-openai-AbCdEf"}'
+
+assert_profile_valid 'an unrelated app-db secret remains usable' -var=separate_runtime_role=true \
+  '-var=extra_secrets={OTHER="arn:aws:secretsmanager:us-east-1:111111111111:secret:geolens-org-slug/app-db-AbCdEf"}'
+
 # Token-protected service imports answer 503 without the cache.
 cache_enabled=$(terraform console -no-color -var-file=production.tfvars.example <<< 'var.cache_enabled' 2>&1)
 if [[ "$cache_enabled" != "true" ]]; then

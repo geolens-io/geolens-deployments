@@ -34,9 +34,24 @@ variable "region" {
 }
 
 variable "geolens_version" {
-  description = "GeoLens release tag for the api, worker and frontend images."
+  description = "GeoLens release tag for the api, worker, frontend and optional backup image."
   type        = string
   default     = "1.37.0"
+}
+
+variable "separate_runtime_role" {
+  description = "Run the single-tenant API and worker as geolens_app. The first switch on an existing database requires a maintenance window."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition = !var.separate_runtime_role || (
+      can(regex("^[1-9][0-9]*[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$", var.geolens_version)) &&
+      (!startswith(var.geolens_version, "1.") || try(tonumber(split(".", var.geolens_version)[1]), 0) >= 37)
+    )
+    error_message = "separate_runtime_role requires a stable GeoLens release of 1.37.0 or later."
+  }
 }
 
 variable "titiler_version" {
@@ -345,15 +360,17 @@ locals {
   # edge shares, which come from their variables, the bucket, region and
   # credentials the app and GDAL are wired to (GDAL keeps an operator's
   # AWS_DEFAULT_REGION over S3_REGION, and a static key would win over the task
-  # role), and the database TLS mode and role settings, which the app holds to
-  # the one login.
-  reserved_env = [
+  # role), and the database TLS mode and role settings.
+  reserved_env = concat([
     "DATABASE_URL_OVERRIDE", "GEOLENS_ADMIN_PASSWORD", "GEOLENS_ADMIN_USERNAME", "JWT_SECRET_KEY", "SECRET_ENCRYPTION_KEY",
     "EXTRA_SECRETS_REVISION", "GEOLENS_API_RUN_MIGRATIONS", "GEOLENS_BOOTSTRAP_B64",
     "PROMETHEUS_MULTIPROC_DIR", "PUBLIC_API_URL", "PUBLIC_APP_URL", "UPLOAD_MAX_SIZE_MB", "WORKER_CONCURRENCY", "WORKER_SHUTDOWN_TIMEOUT",
     "AWS_ACCESS_KEY_ID", "AWS_DEFAULT_REGION", "AWS_SECRET_ACCESS_KEY", "S3_ACCESS_KEY_ID", "S3_BUCKET", "S3_ENDPOINT", "S3_REGION", "S3_SECRET_ACCESS_KEY", "STORAGE_PROVIDER", "TITILER_BASE_URL", "REMOTE_RASTER_RELAY_BASE_URL",
     "DATABASE_SSL_MODE", "GEOLENS_MIGRATION_DB_ROLE", "GEOLENS_RUNTIME_DB_ROLE",
-  ]
+    ], var.separate_runtime_role ? [
+    "POSTGRES_USER", "POSTGRES_PASSWORD", "PGPASSWORD", "GEOLENS_RUNTIME_DB_PASSWORD",
+    "GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING", "MIGRATION_DATABASE_URL_OVERRIDE", "TILE_DATABASE_URL_OVERRIDE",
+  ] : [])
 }
 
 variable "extra_env" {
@@ -362,7 +379,14 @@ variable "extra_env" {
   default     = {}
 
   validation {
-    condition     = length(setintersection(toset(keys(var.extra_env)), toset(local.reserved_env))) == 0
+    condition = !var.separate_runtime_role || alltrue([
+      for name, value in var.extra_env : upper(name) != "GEOLENS_TENANCY_MODE" || value == "single_tenant"
+    ])
+    error_message = "separate_runtime_role requires single_tenant mode."
+  }
+
+  validation {
+    condition     = length(setintersection(toset([for name in keys(var.extra_env) : upper(name)]), toset(local.reserved_env))) == 0
     error_message = "extra_env cannot set any of ${join(", ", local.reserved_env)}. Use public_app_url, upload_max_size_mb, worker_concurrency or the admin variables for those settings."
   }
 }
@@ -373,7 +397,19 @@ variable "extra_secrets" {
   default     = {}
 
   validation {
-    condition     = length(setintersection(toset(keys(var.extra_secrets)), toset(local.reserved_env))) == 0
+    condition     = !var.separate_runtime_role || !contains([for name in keys(var.extra_secrets) : upper(name)], "GEOLENS_TENANCY_MODE")
+    error_message = "separate_runtime_role requires single_tenant mode. Set GEOLENS_TENANCY_MODE in extra_env or leave it unset."
+  }
+
+  validation {
+    condition = !var.separate_runtime_role || alltrue([
+      for arn in values(var.extra_secrets) : !can(regex("^[0-9a-f]{26}(-[[:alnum:]]{6})?(:|$)", split(":secret:${var.name}/app-", arn)[1]))
+    ])
+    error_message = "extra_secrets cannot reference the migration secret under <name>/app- when separate_runtime_role is enabled."
+  }
+
+  validation {
+    condition     = length(setintersection(toset([for name in keys(var.extra_secrets) : upper(name)]), toset(local.reserved_env))) == 0
     error_message = "extra_secrets cannot redefine any of ${join(", ", local.reserved_env)}. Use public_app_url, upload_max_size_mb, worker_concurrency or the admin variables for those settings."
   }
 

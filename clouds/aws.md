@@ -63,11 +63,12 @@ it with `db_high_availability = true`.
 
 PostGIS is in the default RDS parameter group, and `pg_trgm`, `unaccent` and
 `vector` are available on those engine versions. None of them are created for
-you. Connect with `psql` as the master user and run the bootstrap SQL from the
+you. For [separate database logins](#ecs-database-boundary), use the backup
+image below. For the default shared login, connect with `psql` as the master
+user and run the bootstrap SQL from the
 [cloud deployment guide](https://docs.getgeolens.com/guides/quickstart/cloud-deployment/):
 it creates the four extensions, the `catalog` and `data` schemas, and the
-`geolens_reader` role. The console cannot create the role, so `psql` is the
-only path.
+`geolens_reader` role.
 
 ```bash
 psql -h geolens-db.abc123.us-east-1.rds.amazonaws.com -U geolens -d geolens
@@ -84,15 +85,47 @@ RDS requires TLS, so set `DATABASE_SSL_MODE=require`.
 
 ### ECS database boundary
 
-The ECS recipe currently gives the RDS master login to the API, worker and
-migration task. GeoLens supports canonical runtime-role settings, and from
-1.35.0 the `geolens-backup` image carries the managed-database bootstrap and
-reconciliation helper, but the recipe does not run it to create and verify
-that role. Keep organizations on separate RDS instances and keep the
-master credential inside that stack's Secrets Manager secret. Do not reuse one
-RDS cluster or hand end users the master credential, Terraform state or AWS
-account credentials. The recipe's README records the follow-up needed before
-runtime-role or shared-RDS support can be claimed.
+Keep one private RDS instance per organization. By default, ECS uses the
+master login `geolens` for migrations and for the API and worker. The GeoLens
+1.35 and 1.36 backup images include the role helper. The
+[recipe](../terraform/aws-ecs-fargate/README.md#database-logins) requires
+a single-tenant stack on a stable GeoLens release of 1.37.0 or later for
+`separate_runtime_role = true`. The flag defaults to false even in the
+production profile. The [ECS rehearsal](../terraform/aws-ecs-fargate/README.md#validated)
+switched an existing stack to separate logins with all writers stopped.
+
+Before switching an existing stack or rotating the runtime password, pause
+new work, drain requests and jobs, then stop all writers. Record the UTC
+recovery point. Record matching S3 object versions or copy the objects if
+versioning is off. Wait for RDS `LatestRestorableTime` to reach that point
+and verify you can restore both the database and the objects before enabling
+the flag or running bootstrap. Reconciliation transfers ownership in `data`
+and revokes `PUBLIC CONNECT`. Give other required logins explicit access first.
+
+For a manual deployment, run `/scripts/init-db.sh` from the matching
+`ghcr.io/geolens-io/geolens-backup` image inside the VPC. Override its
+backup entrypoint. Set `POSTGRES_HOST` to the RDS endpoint, `POSTGRES_PORT=5432`,
+`POSTGRES_DB=geolens`, `POSTGRES_USER=geolens`, `PGSSLMODE=require`,
+`GEOLENS_MIGRATION_DB_ROLE=geolens` and `GEOLENS_RUNTIME_DB_ROLE=geolens_app`.
+Inject `PGPASSWORD` from the master secret and `GEOLENS_RUNTIME_DB_PASSWORD`
+from a separate secret with at least 32 random alphanumeric characters.
+The script creates the schemas and reconciles grants. It refuses to adopt
+an unmarked runtime login. Wait for success before running Alembic with
+the master DSN and `GEOLENS_MIGRATION_DB_ROLE=geolens`.
+
+Give API and worker tasks a separate execution role that can read only
+runtime and approved application secrets. Set `POSTGRES_USER` and
+`GEOLENS_RUNTIME_DB_ROLE` to `geolens_app`, inject its password as
+`POSTGRES_PASSWORD` and use that same login and password in
+`DATABASE_URL_OVERRIDE`. Leave `TILE_DATABASE_URL_OVERRIDE` unset so the tile
+pool uses that runtime DSN. Keep `PGPASSWORD` and
+`GEOLENS_RUNTIME_DB_PASSWORD` on the bootstrap container only, leave
+`GEOLENS_RUNTIME_DB_ROLE_ADOPT_EXISTING` unset and set
+`GEOLENS_API_RUN_MIGRATIONS=false` on the API and worker.
+
+After a restore, point both DSNs and the bootstrap host at the selected
+database and rerun bootstrap and migrations before restarting writers.
+Keep the master password, AWS credentials and Terraform state with operators.
 
 ## Storage: S3
 
@@ -459,7 +492,11 @@ manual deployment, remove the old `MALLOC_ARENA_MAX=2` setting from
 TiTiler and check that an upload still produces a tile.
 
 Pause new work and [drain requests and jobs](README.md#before-running-more-than-one-replica)
-before replacing 1.37.0 containers. The api and worker can miss the stop signal.
+before replacing 1.37.0 containers. The API can still miss the stop signal
+even though the recipe uses `exec` for the worker. Workers launched by older
+recipes can miss it too. If you supply the worker command through `sh -c`,
+use `exec uv run --no-dev python -m app.worker` so the shell hands the
+signal to the worker.
 
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
 
@@ -478,6 +515,8 @@ anonymous raster traffic. Do not do it.
 
 ## Environment delta
 
+The DSN below uses the default shared login. For separate logins, use
+the [runtime settings](#ecs-database-boundary) on the API and worker.
 Everything else stays as the
 [cloud deployment guide](https://docs.getgeolens.com/guides/quickstart/cloud-deployment/)
 has it.

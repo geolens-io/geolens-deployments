@@ -103,7 +103,16 @@ Plan a maintenance window if you cannot control which versions serve traffic.
 
 Keep the API, workers and tile seeders stopped. Verify the migration
 succeeded on the selected database and the schema and images match the
-backup. A restored catalog can reuse a cache key for a different edit.
+backup.
+
+For a manual logical restore on 1.38 (unreleased), once migration 0114
+has run, the database owner must [pause row retention](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#pause-row-retention-after-a-manual-logical-restore)
+and confirm the commit before starting the API or workers. A logical
+restore can reuse a table identifier for different data. Physical snapshots
+and point-in-time recovery preserve those identifiers, so skip only this
+retention reset.
+
+A restored catalog can reuse a cache key for a different edit.
 On 1.37, start with fresh processes. If you use Redis or Valkey, isolate
 the restored app from stale entries. Never flush a shared store.
 For 1.38 (unreleased), [rotate the cache namespace](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#rotate-the-cache-namespace-after-a-manual-restore)
@@ -129,6 +138,7 @@ review each rule with the dataset owner in the UI or API.
 Record the column and days before disabling a rule, since disabling it
 clears both. Cancel imports that should not run again under **Admin > Jobs**.
 Start workers only when every remaining rule and job can run safely.
+Review paused retention rules before resuming deletions.
 
 ## Database connections
 

@@ -182,21 +182,33 @@ Keep both secrets out of `extra_secrets`.
    an operator while ingesting a test file. API and worker sessions should
    use `geolens_app`. Check the original features and raster tile too.
 
-Before rotating the runtime password or restoring to the same endpoint,
-repeat step 1. Keep or recreate `worker_hold_override.tf` before planning.
-Without it, Terraform restores the configured worker count during the apply.
+Before rotating the runtime password or restoring a separate-login backup
+to the same endpoint, repeat the shutdown and backup precautions in step 1.
+Keep or recreate `worker_hold_override.tf` before planning. Without it,
+Terraform restores the configured worker count during the apply.
 
-For rotation, run
-`terraform plan -replace='random_password.runtime[0]' -out=rotate.tfplan`.
-The new secret version reruns reconciliation and replaces the service task
-definitions. For a logical restore to the same endpoint, use
-`-replace=terraform_data.migrate` instead to repair grants and ownership.
+- For password rotation, run
+  `terraform plan -replace='random_password.runtime[0]' -out=rotate.tfplan`.
+  The new secret version reruns reconciliation and replaces the service
+  task definitions.
+- For a logical restore to the same endpoint, match `geolens_version`,
+  `titiler_version` and `separate_runtime_role` to the backup before
+  planning. Restore the [dump, roles and grants](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#back-up-an-external-database)
+  and matching S3 objects before running
+  `terraform plan -replace=terraform_data.migrate -out=restore.tfplan`
+  to rerun bootstrap and migrations on apply.
 
 Reject any plan that replaces RDS or either service, changes the app scaling
 target or starts tasks in either service. Apply the reviewed plan. Keep both
 services at zero until you verify that `bootstrap` and `migrate` both exited
-zero. Only then follow step 3 to remove the hold, restore the saved counts
-and check the logins.
+zero. For password rotation only, resume at step 3.
+
+After a restore, follow [restore step 6](#backups-and-restore). Check the
+endpoint, logins and [caches](../../clouds/README.md#cache-checks-after-a-restore)
+before starting the app with access restricted to the operator. Keep
+`worker_hold_override.tf` in place and the worker count at zero until
+you [review retention and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore)
+and confirm they can run safely.
 
 To roll back the login change, keep writers stopped. Restore the verified
 pre-switch backup and matching objects using the [cutover](#backups-and-restore)

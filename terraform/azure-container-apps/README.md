@@ -141,8 +141,11 @@ release first, keeping the shared login for that apply.
    healthy and their sessions in `pg_stat_activity` use `geolens_app`.
    Read an existing layer and ingest a new one before reopening access.
 
-Use the same maintenance window when replacing `random_password.runtime[0]`.
-Reconciliation resets the database password before new replicas start.
+To rotate the runtime password, repeat step 1 before planning with
+`-replace='random_password.runtime[0]'`. Keep both apps stopped while you
+review and apply the plan. Verify that the init container reset the runtime
+password and the migration succeeded before restarting the apps in step 3.
+
 Turning the flag off cannot return ownership to the administrator. To undo
 adoption, [restore the pre-adoption backup](#backups-and-restore) with the
 old settings. Dropping `geolens_app` risks losing data it owns.

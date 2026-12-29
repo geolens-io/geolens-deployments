@@ -10,9 +10,16 @@ console path, and read this page for what it is doing.
 equivalent for the Helm chart.
 
 Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
-before migration. On ECS, a desired count alone cannot prove that old
-workers have stopped. Verify zero running or pending worker tasks,
-including standalone tasks, and prevent service rollback. The
+before migration 0114. On ECS, running and pending counts can both
+reach zero while a worker is still `STOPPING`. Block restarts and service
+rollback. Before scaling down, record every worker task ARN, including
+standalone tasks and tasks already stopping. Check both `RUNNING` and
+`STOPPED` desired statuses when listing tasks.
+
+Scale worker services to zero and stop standalone workers. Wait for
+`DescribeTasks` to return `lastStatus` of `STOPPED` for every ARN. If a
+lookup fails or a task is missing, hold the migration. List tasks again
+and repeat the stop and verification steps for any replacements. The
 [Terraform recipe](../terraform/aws-ecs-fargate/README.md#upgrading-geolens)
 cannot enforce that order. Keep 1.37 pinned until the procedure
 has been validated.

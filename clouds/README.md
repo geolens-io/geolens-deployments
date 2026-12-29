@@ -95,7 +95,16 @@ Plan a maintenance window if you cannot control which versions serve traffic.
    Disable compression on the download route at other proxies. Update any
    backup service before the first local export. Review paused retention
    rules before enabling them.
-6. Record each component version and post-migration writes. Test a fresh
+6. Before resuming each scheduled publish of a version 2 manifest, set
+   `manifest` to its file path and run `geolens apply --dry-run "${manifest:?}"`
+   with the upgraded CLI against the upgraded server. The first publish
+   can undo sharing changes made in GeoLens. Review every `update` for data
+   replacement and sharing changes. Warning `A057` flags wider access.
+   Changing or removing `visibility` or `groups` can reimport an unchanged
+   file and overwrite edits. Save any edits you need and reconcile them
+   with the source before changing the manifest. Repeat the dry run after
+   any changes. Resume the schedule only if you intend every update.
+7. Record each component version and post-migration writes. Test a fresh
    sign-in and open OGC, STAC and DCAT links from another network. Verify
    a new backup matches the upgraded database and storage.
 

@@ -762,10 +762,15 @@ restored database.
 1. Record the source's image tags and `separate_runtime_role` setting
    alongside the recovery point. Record both services' desired counts and
    suspend any scaling policies. Block incoming writes and stop tile seeders.
-   After draining jobs, set the app and worker counts to zero. Wait for
-   both services to stabilize and confirm that no tasks or other writers
-   remain. Record the recovery time in UTC. In a real incident, choose a
-   point before the loss and account for every later write.
+   After draining jobs, record the app and worker task ARNs, including
+   standalone tasks and any already stopping. Set both service counts to
+   zero and stop standalone tasks. Wait for both services to stabilize.
+   Check `DescribeTasks` for `lastStatus=STOPPED` on every recorded ARN.
+   A lookup failure or missing task blocks the cutover. List tasks again
+   to catch replacements and repeat the checks for any you find. Confirm
+   that no other writers remain before recording the recovery time in UTC.
+   In a real incident, choose a point before the loss and account for
+   every later write.
 
    Before changing the binding, save the source inventory in the private
    `$scratch` directory from the [validation procedure](../README.md#validating-a-recipe-change).
@@ -877,8 +882,9 @@ restored database.
    `terraform apply cutover.tfplan`. Confirm the migration exited zero.
    Move `recovery_import.tf` outside the recipe once the import succeeds.
    Keep `recovery_override.tf` in place.
-6. Check the migration log and confirm both services still have zero
-   running or pending tasks. Match
+6. Check the migration log. Confirm both services still have zero desired,
+   running and pending tasks. Repeat the task checks in step 1 for any new
+   app or worker task and account for any writes it made. Match
    `terraform output -raw database_endpoint` to the selected RDS address.
    Check the host and login in each pinned secret version without printing
    the DSNs. The migrate task uses `geolens`. With separate logins, verify

@@ -1116,9 +1116,9 @@ jobs:
         # against a newer schema. Installs what an operator runs today, ingests
         # through the edge, upgrades to this tree's chart and checks the data
         # survived. --reset-then-reuse-values takes this chart's defaults, image
-        # tags included, and keeps the install's values: the upgrade an operator
-        # who passes the same values file gets. The job's --reuse-values re-run
-        # above covers the other way of upgrading.
+        # tags included, and keeps the install's values. Model a paused worker
+        # autoscaler so the retry preserves zero until we check the new image.
+        # The job's --reuse-values re-run above covers the other upgrade path.
         run: |
           # 10-init.sql errors on the reader role the new database inherits
           # from the cluster; psql carries on past it.
@@ -1158,8 +1158,89 @@ jobs:
           }
           smoke "$RUNNER_TEMP/before-upgrade.log"
 
-          helm upgrade geolens helm/geolens --namespace geolens-upgrade --reset-then-reuse-values --wait --timeout 20m
+          # The smoke has finished its imports. A terminating worker can still
+          # write after the Deployment reaches zero replicas.
+          upgrade_kubectl() { kubectl -n geolens-upgrade "$@"; }
+          selector=app.kubernetes.io/instance=geolens,app.kubernetes.io/component=worker
+          worker=$(upgrade_kubectl get deploy -l "$selector" -o json |
+            jq -er '.items | select(length == 1) | .[0].metadata.name')
+          require_stopped() {
+            if ! upgrade_kubectl get deploy "$worker" -o json | jq -e '.spec.replicas == 0' >/dev/null ||
+               ! upgrade_kubectl get pods -l "$selector" -o json | jq -e '.items == []' >/dev/null; then
+              echo "could not confirm zero worker replicas and no remaining pods" >&2
+              return 1
+            fi
+          }
+          upgrade_kubectl wait --for=condition=Ready pods -l "$selector" --timeout=2m
+          upgrade_kubectl scale deploy "$worker" --current-replicas=1 --replicas=0
+          upgrade_kubectl wait --for=delete pods -l "$selector" --timeout=2m
+          require_stopped
+
+          # Alembic loads settings before connecting. Reject a bad TLS mode in
+          # the hook alone, then retry without it against the same database.
+          upgrade=(helm upgrade geolens helm/geolens --namespace geolens-upgrade
+            --reset-then-reuse-values --set worker.autoscaling.enabled=true --wait)
+          require_no_migrate_job() {
+            job=$(upgrade_kubectl get job geolens-migrate --ignore-not-found -o name)
+            [ -z "$job" ]
+          }
+          # OnFailure can remove the pod once retries run out. Check both
+          # container attempts while Helm waits, without printing their logs.
+          invalid_mode_logged() {
+            upgrade_kubectl logs job/geolens-migrate -c migrate --request-timeout=3s \
+              --pod-running-timeout=2s "$@" 2>/dev/null | grep '^FATAL: DATABASE_SSL_MODE:' >/dev/null
+          }
+          require_no_migrate_job
+          failure_log=$(mktemp)
+          trap 'rm -f "$failure_log"' EXIT
+          "${upgrade[@]}" --timeout 5m --set migrate.backoffLimit=2 \
+            --set-json 'migrate.extraEnv=[{"name":"DATABASE_SSL_MODE","value":"ci-invalid"}]' >"$failure_log" 2>&1 &
+          helm_pid=$!
+          saw_invalid_mode=false
+          while kill -0 "$helm_pid" 2>/dev/null; do
+            if invalid_mode_logged || invalid_mode_logged --previous; then
+              require_stopped || { wait "$helm_pid" || true; exit 1; }
+              saw_invalid_mode=true
+              break
+            fi
+            sleep 1
+          done
+          if wait "$helm_pid"; then
+            echo "upgrade succeeded with an invalid migration setting" >&2
+            exit 1
+          fi
+          if ! grep -q 'pre-upgrade hooks failed' "$failure_log" ||
+             grep -Eiq 'timed out|timeout|deadline exceeded' "$failure_log"; then
+            echo "expected a pre-upgrade hook failure, but Helm timed out or failed elsewhere" >&2
+            exit 1
+          fi
+          if [ "$saw_invalid_mode" != true ]; then
+            echo "migration did not report the invalid DATABASE_SSL_MODE" >&2
+            exit 1
+          fi
+          upgrade_kubectl wait --for=condition=Failed job/geolens-migrate --timeout=1m
+          upgrade_kubectl get job geolens-migrate -o json | jq -e '
+            any(.spec.template.spec.containers[] | select(.name == "migrate") | .env[];
+                .name == "DATABASE_SSL_MODE" and .value == "ci-invalid") and
+            any(.status.conditions[];
+                .type == "Failed" and .status == "True" and .reason == "BackoffLimitExceeded")'
+          require_stopped
+
+          "${upgrade[@]}" --timeout 20m
           helm list --namespace geolens-upgrade
+          require_no_migrate_job
+          require_stopped
+          app=$(awk -F'"' '/^appVersion:/ {print $2}' helm/geolens/Chart.yaml)
+          expected=ghcr.io/geolens-io/geolens-worker:${app:?missing appVersion}
+          upgrade_kubectl get deploy "$worker" -o json | jq -e --arg image "$expected" '
+            any(.spec.template.spec.containers[]; .name == "worker" and .image == $image)'
+          upgrade_kubectl scale deploy "$worker" --current-replicas=0 --replicas=1
+          upgrade_kubectl rollout status deploy/"$worker" --timeout=5m
+          upgrade_kubectl get pods -l "$selector" -o json | jq -e --arg image "$expected" '
+            .items | length == 1 and (.[0] |
+              .metadata.deletionTimestamp == null and
+              any(.status.conditions[]; .type == "Ready" and .status == "True") and
+              any(.status.containerStatuses[]; .name == "worker" and .state.running and .image == $image))'
 
           smoke "$RUNNER_TEMP/after-upgrade.log"
           forward

@@ -684,6 +684,17 @@ With the workers stopped, read the [1.38.0 note](#upgrades), then run
 keeps the 1.37.0 image tags. If your values pin the three
 `ghcr.io/geolens-io/*` tags, set them all to 1.38.0.
 
+Helm 4 installs new releases with server-side apply. If
+`helm get metadata "$release" -n "$namespace"` shows
+`APPLY_METHOD: server-side apply`, add `--force-conflicts` to that upgrade.
+`kubectl scale` took over the worker's replica count, and without the flag
+the upgrade can stop with a field conflict after the migrations have run.
+The flag overwrites every conflicting field, so first check for other manual
+changes you need to keep. Leave it out with Helm 3 or client-side apply,
+which refuse it. If an upgrade already stopped on that conflict, keep the
+workers at zero and run it again with the flag. The migration hook runs
+again, and Alembic skips the migrations already applied.
+
 After the migration and rollout, verify that the worker
 Deployment's pod template points to the 1.38.0 image. With
 `worker.autoscaling.enabled=true`, Helm preserves the zero count while
@@ -962,7 +973,9 @@ The chart's TiTiler image moves from 2.2.1 to 2.5.1. `titiler.mallocArenaMax` no
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
 
-Upgrading to 1.38.0: migrations 0114 to 0121 run in the hook Job. First [stop every worker on 1.37 or older](#from-137-to-138) and keep them stopped. Running 1.37 API pods can keep serving while the migrations run, but don't restart one. If a migration fails, earlier ones may already be applied: keep the workers at zero, fix the cause and run the upgrade to 1.38.0 again.
+Upgrading to 1.38.0: migrations 0114 to 0121 run in the hook Job. First [stop every worker on 1.37 or older](#from-137-to-138) and keep them stopped. Running 1.37 API pods can keep serving while the migrations run, but don't restart one. If a migration fails, earlier ones may already be applied: keep the workers at zero, fix the cause and run the upgrade to 1.38.0 again. Migrations 0114 and 0119 stop before changing rows if row-level security applies to the migration role, on `catalog.datasets` and `catalog.records` respectively. Leave the row security policies in place and migrate as a superuser, a role with `BYPASSRLS`, or the table owner if the table doesn't force row security. For 0119 the role must also be able to alter the table.
+
+Run the upgrade with a longer hook timeout, such as `--timeout 30m`. Migrations 0115 and 0118 build indexes with `CREATE INDEX CONCURRENTLY`, which waits for open transactions, and Helm waits 5 minutes by default. If the upgrade times out, run it again with a longer timeout. Both migrations rebuild an index that an interrupted build left invalid.
 
 Before you upgrade:
 

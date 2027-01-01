@@ -58,7 +58,7 @@ recipe is what proves the prose.
 ## Validating a recipe change
 
 The procedure below covers upgrades through 1.37. Neither recipe can
-[upgrade to 1.38](../clouds/README.md#before-a-138-upgrade) (unreleased)
+[upgrade to 1.38](../clouds/README.md#before-a-138-upgrade)
 yet. Before testing a new pin, the recipe must be able to stop every old
 worker and verify that none can restart before or during migration.
 

@@ -52,7 +52,7 @@ api:
   replicas: 2
   image:
     repository: ghcr.io/geolens-io/geolens-api
-    tag: "1.37.0"
+    tag: "1.38.0"
     pullPolicy: IfNotPresent
   publicAppUrl: "https://geolens.example.com"
   publicApiUrl: "https://geolens.example.com/api"
@@ -80,7 +80,7 @@ api:
     targetCPUUtilizationPercentage: 70
   # Kubernetes counts the preStop sleep against this deadline. Leave more than
   # preStopSleepSeconds plus UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN (default 30).
-  # See the README for the shutdown limitation in GeoLens 1.37.0.
+  # GeoLens 1.37.0 and older can miss SIGTERM; see the README before replacing them.
   terminationGracePeriodSeconds: 60
   # preStop sleep before SIGTERM, so the Service and ingress stop sending
   # requests to a pod that is about to drain. 0 disables it.
@@ -124,7 +124,7 @@ worker:
     enabled: false
   image:
     repository: ghcr.io/geolens-io/geolens-worker
-    tag: "1.37.0"
+    tag: "1.38.0"
     pullPolicy: IfNotPresent
   # The 4Gi memory limit matches the Compose prod default (WORKER_MEM_LIMIT) and
   # keeps one runaway ingest from starving the node. A large raster that gets
@@ -134,7 +134,7 @@ worker:
     limits: {memory: 4Gi}
   priorityClassName: ""
   # Leave time beyond WORKER_SHUTDOWN_TIMEOUT (default 30) to release jobs.
-  # On 1.37.0, drain the queue before replacing the worker. See the README.
+  # Drain the queue before replacing a 1.37.0 or older worker. See the README.
   terminationGracePeriodSeconds: 35
   extraEnv: []
   extraVolumeMounts: []
@@ -152,7 +152,7 @@ frontend:
     repository: ghcr.io/geolens-io/geolens-frontend
     # Must stay >= 1.4.9: older frontend images predate the parameterized
     # edge proxy (API_UPSTREAM) and cannot reach the api on Kubernetes.
-    tag: "1.37.0"
+    tag: "1.38.0"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
@@ -226,7 +226,7 @@ titiler:
     # Upstream ships security fixes as ordinary bugfix releases
     # with no advisory, and OSV carries nothing for rio-tiler or titiler.core,
     # so Dependabot cannot see this drift — bumps here are deliberate.
-    # 2.5.1 matches the TiTiler image GeoLens 1.37.0 ships in its Compose file.
+    # 2.5.1 matches the TiTiler image GeoLens 1.38.0 ships in its Compose file.
     tag: "2.5.1"
     pullPolicy: IfNotPresent
   # uvicorn worker processes per titiler pod. Tile rendering is

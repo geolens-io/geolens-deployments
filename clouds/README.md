@@ -56,8 +56,10 @@ Two other paths exist and are usually less work:
 
 ## Before a 1.38 upgrade
 
-GeoLens 1.38 is unreleased. Keep existing installations on 1.37 until
-your deployment path has passed a staging rehearsal. A 1.37 worker can
+Keep existing installations on 1.37 until your deployment path has passed
+a staging rehearsal. The Terraform recipes can't make this upgrade yet.
+The Helm chart can once you [stop its workers](../helm/geolens/README.md#from-137-to-138).
+A 1.37 worker can
 delete rows by column name alone before migration 0114 pauses retention
 or if an old API saves the rule again. It can also put account names
 back into analysis lineage. **Stop every old worker before migration 0114**
@@ -73,6 +75,8 @@ Plan a maintenance window if you cannot control which versions serve traffic.
    legacy `PUBLIC_BASE_URL`, then `PUBLIC_APP_URL` plus `/api`. Remove stale
    aliases. The recipes set both URLs from `public_app_url`. For a separate
    API origin on a manual install, set `PUBLIC_API_URL` explicitly.
+   Turn JIT off on your own PostgreSQL with `ALTER DATABASE geolens SET jit = off;`,
+   using your database's name. It applies to new connections.
 2. Have editors save drafts. Pause scheduled publishes, imports, refreshes,
    replacements, competing edits, group changes and story edits. Let jobs
    and cleanup finish. Disable any retention rule whose next run could
@@ -124,7 +128,7 @@ login. Keep any dedicated tile login on single-tenant installations too.
 The recipes' single-tenant `separate_runtime_role = true` configuration
 uses the runtime login for tiles and requires this override to stay unset.
 
-For a manual logical restore on 1.38 (unreleased), once migration 0114
+For a manual logical restore on 1.38, once migration 0114
 has run, the database owner must [pause row retention](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#pause-row-retention-after-a-manual-logical-restore)
 and confirm the commit before starting the API or workers. A logical
 restore can reuse a table identifier for different data. Physical snapshots
@@ -134,7 +138,7 @@ retention reset.
 A restored catalog can reuse a cache key for a different edit.
 On 1.37, start with fresh processes. If you use Redis or Valkey, isolate
 the restored app from stale entries. Never flush a shared store.
-For 1.38 (unreleased), [rotate the cache namespace](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#rotate-the-cache-namespace-after-a-manual-restore)
+For 1.38, [rotate the cache namespace](https://github.com/geolens-io/geolens/blob/main/RUNBOOK.md#rotate-the-cache-namespace-after-a-manual-restore)
 after migration and confirm the commit. Purge affected CDN URLs separately.
 
 ## Before starting workers after a restore
@@ -169,7 +173,7 @@ settings (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `TILE_POOL_MAX_SIZE`); the
 [Configuration Reference](https://docs.getgeolens.com/guides/quickstart/configuration/#connection-pool-tuning)
 covers each one.
 
-For the pinned 1.37 images, budget these pools and probes per api process:
+For 1.37 images, which the recipes pin, budget these pools and probes per api process:
 
 | Pool | Setting | Default |
 | --- | --- | --- |
@@ -214,7 +218,7 @@ that mode possible. Keep a direct connection for schema migrations and
 test the specific service with queued imports and tiles. The recipes use
 direct connections and have not validated a managed pooler.
 
-### Planning for 1.38 (unreleased)
+### Connections on 1.38
 
 With direct database connections, count each process that can run at the
 same time, including surge replicas. These estimates use the 1.38 defaults.
@@ -306,7 +310,7 @@ Beyond the shared storage and cache above:
   work and let requests and jobs finish before replacing containers. The
   image commands can prevent the stop signal from reaching either process.
   The [upstream fix](https://github.com/geolens-io/geolens/commit/8ff777bfdba86f9bf331ea42fa664710a0c48f2d)
-  came after that release.
+  is in 1.38.0.
 - Expect a setting changed in the admin UI to reach other replicas within
   about a minute, as their caches expire.
 

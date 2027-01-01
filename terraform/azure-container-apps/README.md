@@ -10,7 +10,7 @@ chart. Docker Compose is still the primary documented install path.
 
 For an existing installation, [check the upgrade path](#upgrading-geolens)
 before applying. Keep 1.37 pinned. This recipe cannot safely install the
-unreleased 1.38 over a running 1.37 stack.
+1.38 images over a running 1.37 stack.
 
 ## What it deploys
 
@@ -188,7 +188,7 @@ login and the job skips role reconciliation.
 
 ## Upgrading GeoLens
 
-Upgrading to 1.38 (unreleased) is blocked. Do not override
+Upgrading to 1.38.0 is blocked on this recipe. Do not override
 `geolens_version`. `worker_replicas` must be at least one and the migrate
 job runs before Container Apps replaces the worker revision. The old
 revision can keep running during the switch.
@@ -584,8 +584,8 @@ a rolling revision runs old and new together      = 26   (limit 35)
 ```
 
 These 1.37 figures exclude direct clients and operations. Under the
-[1.38 sizing rules](../../clouds/README.md#planning-for-138-unreleased)
-(unreleased), the same B1ms settings give 11 API connections including
+[1.38 sizing rules](../../clouds/README.md#connections-on-138),
+the same B1ms settings give 11 API connections including
 4 direct exports, plus 8 worker connections with one import and both
 listeners. That makes 19 per revision. Two fully active 1.38 revisions
 would need 38 before operations or other clients, exceeding the 35

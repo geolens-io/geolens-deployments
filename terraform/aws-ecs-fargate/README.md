@@ -9,7 +9,7 @@ chart. Docker Compose is still the primary documented install path.
 
 For an existing installation, [check the upgrade path](#upgrading-geolens)
 before applying. Keep 1.37 pinned. This recipe cannot safely install the
-unreleased 1.38 over a running 1.37 stack.
+1.38 images over a running 1.37 stack.
 
 ## What it deploys
 
@@ -269,7 +269,7 @@ stay the same. Drain its queue first.
 
 ## Upgrading GeoLens
 
-Upgrading to 1.38 (unreleased) is blocked. Do not override
+Upgrading to 1.38.0 is blocked on this recipe. Do not override
 `geolens_version`. `worker_desired_count` must be at least one and the
 migrate task runs before ECS replaces the worker service. The circuit
 breaker can restore the old task definition.
@@ -681,7 +681,7 @@ and 18 per worker. One app task and one worker can reach 72. Two app
 tasks and one worker can reach 126. Overlapping both services doubles
 the initial 72 to 144, before direct clients and operations.
 
-For 1.38 (unreleased), [budget for direct clients and the export listener](../../clouds/README.md#planning-for-138-unreleased).
+For 1.38, [budget for direct clients and the export listener](../../clouds/README.md#connections-on-138).
 With one import and both listeners, one app and one worker need
 `2 × 25 + 20 = 70` slots, or 72 with operations. Two fully active 1.38
 copies of both services would need 142 with operations, before other

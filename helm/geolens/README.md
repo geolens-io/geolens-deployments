@@ -19,9 +19,9 @@ The commands below install from a checkout, so they name the chart by its path,
 hosted repository instead, substitute `geolens/geolens`, or the OCI reference
 `oci://ghcr.io/geolens-io/charts/geolens`.
 
-Keep existing 1.37 releases pinned. The pre-upgrade hook runs before the
-old workers stop. Read [Migrations and upgrades](#migrations-and-upgrades)
-before changing images or running `helm upgrade`.
+Don't run a plain `helm upgrade` over a 1.37 release. The pre-upgrade hook
+migrates the database before the old workers stop, so
+[stop them first](#from-137-to-138).
 
 ## Traffic topology
 
@@ -431,7 +431,7 @@ Beyond one api replica:
   connection pool. Work out the total against your database's
   `max_connections` before adding replicas or enabling an HPA; the formula is
   in [Database connections](../../clouds/README.md#database-connections).
-  With the unreleased 1.38 defaults, two API pods at one process each
+  With the 1.38 defaults, two API pods at one process each
   plus one ingest worker need 72 ordinary slots including operations.
   One extra API pod during a rollout brings that to 97 before other
   clients. Check the actual surge and autoscaler limits.
@@ -446,7 +446,7 @@ Beyond one api replica:
   that can keep the stop signal from reaching it. Pause new uploads and
   wait for requests and jobs to finish before replacing pods. The
   [image fix](https://github.com/geolens-io/geolens/commit/8ff777bfdba86f9bf331ea42fa664710a0c48f2d)
-  came after 1.37.0. Verify shutdown with the images you deploy.
+  is in 1.38.0. Verify shutdown with the images you deploy.
 - **Spread and roll safely.** Components with no `topologySpreadConstraints`
   get a soft node and zone spread, a value you set replaces it, and the api,
   frontend and TiTiler roll with `maxUnavailable: 0`. The reasons are in
@@ -650,13 +650,16 @@ uploaded source files live there. Restore procedures are in the main repo's
 
 ## Migrations and upgrades
 
-Upgrading to 1.38 (unreleased) is blocked on this chart. It targets 1.37.0.
-Overriding the image tags runs the migration hook while old workers can
-still write. The chart also rolls the API and frontend independently.
-A [staging rehearsal](../../clouds/README.md#before-a-138-upgrade) must
-keep traffic off the new frontend until every API pod runs 1.38.
+### From 1.37 to 1.38
 
-For that rehearsal, verify the cluster context and set `namespace` and
+A plain `helm upgrade` runs the migration hook while the 1.37 workers can
+still write. Stop them first, as below. The chart also rolls the API and
+frontend independently, and the new web app needs the new API. Plan a
+maintenance window and keep users off until every API pod runs 1.38.0.
+Rehearse on staging first and work through the
+[1.38 checklist](../../clouds/README.md#before-a-138-upgrade).
+
+Verify the cluster context and set `namespace` and
 `release` to the installed release's namespace and name. Find its worker
 by label, since `fullnameOverride` and the chart name affect resource names.
 
@@ -676,8 +679,13 @@ leave migrations applied. For a rollback, restore the pre-upgrade database
 and files with the matching images. Keep the worker Deployment at zero
 until you [review restored retention rules and queued jobs](../../clouds/README.md#before-starting-workers-after-a-restore).
 
-After a successful staging migration and rollout, verify that the worker
-Deployment's pod template points to the intended 1.38 image. With
+With the workers stopped, read the [1.38.0 note](#upgrades), then run
+`helm upgrade` with `--reset-then-reuse-values`. A plain `--reuse-values`
+keeps the 1.37.0 image tags. If your values pin the three
+`ghcr.io/geolens-io/*` tags, set them all to 1.38.0.
+
+After the migration and rollout, verify that the worker
+Deployment's pod template points to the 1.38.0 image. With
 `worker.autoscaling.enabled=true`, Helm preserves the zero count while
 KEDA is paused. Scale the verified Deployment to one replica if still at
 zero. Wait for the pod to become Ready and check its running image and
@@ -685,7 +693,7 @@ startup logs. Confirm it consumes `ingest` before resuming autoscaling
 and imports. Resume GitOps only once its configuration matches the new
 release.
 
-### Upgrades through 1.37
+### Upgrades
 
 Migrations run in a `pre-install,pre-upgrade` hook Job, so new pods only start
 against a migrated schema and repeated `helm upgrade`s never trip Kubernetes'
@@ -702,7 +710,7 @@ keep both until the next upgrade or sync replaces them. `helm uninstall`
 never removes hook resources, so delete a leftover
 `<release>-migrate-secrets` or `<release>-migrate` by hand.
 
-For releases through 1.37, read the target version's notes below, then
+Read the target version's notes below, then
 update the three `ghcr.io/geolens-io/*` image tags together and run
 `helm upgrade`.
 
@@ -953,6 +961,25 @@ No rows means 0113 won't stop. For each row, decide which account keeps the name
 The chart's TiTiler image moves from 2.2.1 to 2.5.1. `titiler.mallocArenaMax` no longer defaults to 2, so TiTiler runs with no malloc arena cap, as in GeoLens's Compose file, where the cap made memory grow faster on TiTiler 2.4.1. To keep the cap, set `titiler.mallocArenaMax: 2`. An upgrade with `--reuse-values` keeps the earlier release's values, including the old image tags and the old cap; use `--reset-then-reuse-values` to pick up the new defaults. `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; on a cluster use `storage.s3AmbientCredentials` with a pod role as before.
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
+
+Upgrading to 1.38.0: migrations 0114 to 0121 run in the hook Job. First [stop every worker on 1.37 or older](#from-137-to-138) and keep them stopped. Running 1.37 API pods can keep serving while the migrations run, but don't restart one. If a migration fails, earlier ones may already be applied: keep the workers at zero, fix the cause and run the upgrade to 1.38.0 again.
+
+Before you upgrade:
+
+- Let imports and analyses finish. Pause new imports, replacements, refreshes and scheduled publishes of version 2 manifests, and ask editors to save their drafts. The [1.38 checklist](../../clouds/README.md#before-a-138-upgrade) has the full order.
+- The old worker deletes expired rows until it stops. If a retention rule is about to delete rows you need, turn it off first.
+- The frontend now refuses to start on a malformed `api.publicAppUrl`, `frontend.apiBaseUrl` or `frontend.tileBaseUrl`. UPGRADING.md lists [what each accepts](https://github.com/geolens-io/geolens/blob/v1.38.0/UPGRADING.md#check-the-frontend-url-settings).
+- The chart always sets `PUBLIC_API_URL` from `api.publicApiUrl`, so the new fallback to the app address plus `/api` applies only if you emptied that value. In that case check your OAuth callbacks.
+- On your own PostgreSQL, turn JIT off for the GeoLens database, because compiling a large catalog search can take seconds: `ALTER DATABASE geolens SET jit = off;`, with your database's name. It applies to new connections.
+
+Once every API pod runs 1.38.0:
+
+- [Review each paused retention rule](https://github.com/geolens-io/geolens/blob/v1.38.0/UPGRADING.md#review-paused-row-retention). Migration 0114 pauses all of them. Check the date column and the expired row count, and resume only the rules whose deletions you intend.
+- Preview each version 2 manifest with `geolens apply --dry-run` before you resume its schedule. The first publish can undo sharing changes made in GeoLens.
+- Recheck the [connection budget](../../clouds/README.md#connections-on-138). Each API process now renders four vector and four raster tiles at once instead of ten, unless you set `TILE_POOL_MAX_SIZE`. Workers that consume `ingest` hold one more listener for workspace exports. Don't add `workspace` to `WORKER_QUEUES`.
+- Before the first workspace export, check that the worker can create hard links and run `fsync` on the staging volume, above all on a network share.
+
+The 1.38 images pass the stop signal to the API and worker, so later rollouts can drain them within the grace period. The PostgreSQL 18.7 image and the backup container's change to uid 1001 apply to Compose installs. This chart runs neither. The TiTiler image stays at 2.5.1 and `EXTENSION_API_VERSION` at 31. Read the rest of [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.38.0/UPGRADING.md#upgrading-to-138) for changes to API clients, the CLI, multi-layer imports and maps.
 
 ## Render locally
 

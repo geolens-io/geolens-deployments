@@ -7,7 +7,7 @@ with the containers on Container Apps.
 automates this deployment. The [Container Apps rehearsal](../terraform/azure-container-apps/README.md#validated)
 covered the default shared login and an in-place switch to separate logins.
 
-Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
+A 1.38 upgrade requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
 before migration. Check every Container Apps worker revision for running
 replicas, including revisions without ingress. Routing traffic away from
 an old revision does not stop background jobs. The
@@ -236,7 +236,7 @@ so an upload through the api that takes longer fails; see
 [Uploads and the ingress timeout](../terraform/azure-container-apps/README.md#uploads-and-the-ingress-timeout).
 
 **Database connections.** B1ms has 35 usable slots. With the
-[1.38 image defaults](README.md#planning-for-138-unreleased) (unreleased),
+[1.38 image defaults](README.md#connections-on-138),
 one API process and one ingest worker running one import can use
 `25 + 20 = 45` slots before operations. For comparison, the
 [recipe's B1ms settings](../terraform/azure-container-apps/README.md#database-connections)
@@ -531,6 +531,10 @@ worker receives it.
 `AWS_USE_INSTANCE_PROFILE` is an AWS setting and doesn't apply here.
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
+
+Upgrading to 1.38.0: migrations 0114 to 0121 run in the migrate job. Stop every worker on 1.37 or older first, [as described above](#azure), and keep them stopped even if a migration fails. Running 1.37 API replicas can keep serving while the migrations run, but don't restart one. Work through the [1.38 checklist](README.md#before-a-138-upgrade) before and after. It covers paused retention rules, the frontend URL settings, JIT on a managed database and scheduled publishes. Replace every API replica before the frontend serves the new web app. Recheck the [connection budget](README.md#connections-on-138) before rolling the services. Changes for API clients, the CLI and imports are in GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.38.0/UPGRADING.md#upgrading-to-138).
+
+The Terraform recipe stays on 1.37.0 for now. TiTiler stays at 2.5.1 and `EXTENSION_API_VERSION` at 31.
 
 ## HTTPS
 

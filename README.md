@@ -40,9 +40,11 @@ metrics endpoints. Read it first, then pick a cloud in [`clouds/`](clouds/).
 
 ## Install
 
-For an existing 1.37 installation, keep the chart and recipes pinned.
-They cannot yet [upgrade to 1.38](clouds/README.md#before-a-138-upgrade)
-(unreleased) safely. The migration runs before old workers stop.
+To move an existing 1.37 chart release to 1.38,
+[stop its workers first](helm/geolens/README.md#from-137-to-138). The
+migration hook runs before Helm replaces them. Keep the Terraform recipes
+pinned to 1.37. They cannot yet
+[upgrade to 1.38](clouds/README.md#before-a-138-upgrade) safely.
 
 The chart is published to a hosted Helm repository:
 

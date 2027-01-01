@@ -9,7 +9,7 @@ console path, and read this page for what it is doing.
 [`examples/values-aws.yaml`](../examples/values-aws.yaml) is the EKS
 equivalent for the Helm chart.
 
-Upgrading to 1.38 (unreleased) requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
+A 1.38 upgrade requires [stopping all 1.37 workers](README.md#before-a-138-upgrade)
 before migration 0114. On ECS, running and pending counts can both
 reach zero while a worker is still `STOPPING`. Block restarts and service
 rollback. Before scaling down, record every worker task ARN, including
@@ -521,6 +521,10 @@ signal to the worker.
 `AWS_USE_INSTANCE_PROFILE` is for a single EC2 host; the task role already supplies S3 credentials, so leave it unset.
 
 Overlay authors: `EXTENSION_API_VERSION` is now 31.
+
+Upgrading to 1.38.0: migrations 0114 to 0121 run in the migrate task. Stop every worker on 1.37 or older first, [as described above](#aws), and keep them stopped even if a migration fails. Running 1.37 API tasks can keep serving while the migrations run, but don't restart one. Work through the [1.38 checklist](README.md#before-a-138-upgrade) before and after. It covers paused retention rules, the frontend URL settings, JIT on a managed database and scheduled publishes. Replace every API task before the frontend serves the new web app. Recheck the [connection budget](README.md#connections-on-138) before rolling the services. Changes for API clients, the CLI and imports are in GeoLens's [UPGRADING.md](https://github.com/geolens-io/geolens/blob/v1.38.0/UPGRADING.md#upgrading-to-138).
+
+The Terraform recipe stays on 1.37.0 for now. TiTiler stays at 2.5.1 and `EXTENSION_API_VERSION` at 31.
 
 ## HTTPS
 
